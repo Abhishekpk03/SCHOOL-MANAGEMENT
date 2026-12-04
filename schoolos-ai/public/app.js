@@ -1,13 +1,27 @@
 import {agentPage} from '/agents.js';
 import {schoolPages} from '/school.js';
+import {createParentPortal, encodeAttachment} from '/parent.js';
+import {familyPage} from '/family.js';
+import {renderSignIn} from '/sign-in.js';
 const $=s=>document.querySelector(s);
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const paths={home:'M3 11l9-8 9 8v9H3z M9 20v-7h6v7',case:'M4 6h6l2 2h8v12H4z M8 12h8m-8 4h6',calendar:'M4 6h16v14H4z M4 10h16M8 3v5m8-5v5',people:'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8z M4 21v-2a8 5 0 0 1 16 0v2',heart:'M20 5a5 5 0 0 0-8 2 5 5 0 0 0-8-2c-4 4 0 8 8 15 8-7 12-11 8-15z',clock:'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z M12 6v6l4 2',plus:'M12 5v14M5 12h14',check:'M5 12l4 4L19 6',open:'M8 5l7 7-7 7',book:'M4 4h6l2 2 2-2h6v15h-6l-2 2-2-2H4z',school:'M3 20h18M5 20V10l7-6 7 6v10M9 20v-5h6v5M12 4V2',mail:'M3 5h18v14H3z M3 6l9 7 9-7'};
+Object.assign(paths,{
+ chart:'M4 19h16M6 15l4-5 4 3 5-7M16 6h3v3',wallet:'M20 8V6H5a2 2 0 0 0 0 4h15v10H5a2 2 0 0 1-2-2V8m17 5h-5v4h5m-3-2h.01',
+ bus:'M4 17V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v11H4zm0-6h16M6 17v3m12-3v3M7 14h.01M17 14h.01',
+ message:'M4 5h16v11H9l-5 4z M8 9h8m-8 3h5',bell:'M6 9a6 6 0 0 1 12 0c0 6 3 7 3 8H3c0-1 3-2 3-8zM10 21h4',
+ sparkle:'M11 3l2.2 6.3L20 12l-6.8 2.2L11 21l-2.2-6.8L2 12l6.8-2.7zM19 2v5m-2.5-2.5h5',
+ file:'M6 3h8l4 4v14H6zm8 0v5h4M9 12h6m-6 4h6',gear:'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10l2 2M19 5l-2 2M7 17l-2 2',
+ panel:'M3 5h18v14H3zM8 5v14m8-10-3 3 3 3','arrow-up-right':'M7 17 17 7M8 7h9v9',
+ send:'M3 4l18 8-18 8 3-8zm3 8h15',down:'m6 9 6 6 6-6',
+ logout:'M11 4H5v16h6m4-4 4-4-4-4m4 4H9', download:'M12 3v12m-4-4 4 4 4-4M5 17v4h14v-4', menu:'M4 6h16M4 12h16M4 18h16'
+});
 const icon=(key,size=19)=>'<svg width="'+size+'" height="'+size+'" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="'+paths[key]+'"/></svg>';
 const roles={coordinator:'Coordinator',principal:'Principal',teacher:'Teacher · Rohan Shah',parent:'Parent'};
 const navs=[['overview','home','Overview'],['cases','case','Coverage cases'],['timetable','calendar','Timetable'],['staff','people','Staff & leave'],['support','heart','Student support']];
 let newCase=false;
 let agentData=null, agentRun=null, polling=false;
+let csrf='', parentDemo=false, familyData=null, familyType='examination';
 let role=null,page='overview',workspace,selected=null,busy=false,tab='plan',student=null,chatOpen=false,chat=[];
 const school=()=>schoolPages(workspace,role,esc,pill,headline);
 const staff=()=>role==='coordinator'||role==='principal';
@@ -21,22 +35,41 @@ const button=(title,attrs='',type='secondary')=>'<button class="btn '+type+'" '+
 const empty=(title,detail)=>'<div class="empty"><strong>'+title+'</strong><p>'+detail+'</p></div>';
 const headline=(label,title,description='',actions='')=>'<section class="intro"><div><div class="eyebrow">'+label+'</div><h1>'+title+'</h1>'+(description?'<p>'+description+'</p>':'')+'</div>'+actions+'</section>';
 async function api(path,body){
- const res=await fetch('/api/'+path,{headers:{'Content-Type':'application/json'},...(body?{method:'POST',body:JSON.stringify(body)}:{})});
+ const res=await fetch('/api/'+path,{headers:{'Content-Type':'application/json',...(csrf?{'X-CSRF-Token':csrf}:{})},...(body?{method:'POST',body:JSON.stringify(body)}:{})});
  const data=await res.json();if(!res.ok){const error=Error(data.error);error.status=res.status;throw error;}return data;
 }
-async function refresh(){workspace=await api('workspace'+(page==='timetable'&&shownDate?'?date='+encodeURIComponent(shownDate):''));if(role!==workspace.role){role=workspace.role;page='overview';}render();}
+async function refresh(){
+ workspace=await api('workspace'+(page==='timetable'&&shownDate?'?date='+encodeURIComponent(shownDate):''));
+ if(role!==workspace.role){role=workspace.role;page='overview';}
+ if(page==='family')familyData=await api('family');
+ render();
+}
+async function startSession(identity){
+ csrf=identity.csrf;
+ role=identity.role;
+ page='overview';
+ if(role==='parent')return parentPortal.start(identity);
+ return refresh();
+}
 function toast(message){$('#notice').textContent=message;$('#notice').classList.add('visible');clearTimeout(toast.timer);toast.timer=setTimeout(()=>$('#notice').classList.remove('visible'),4200);}
-const modules=[...navs.slice(0,1),['students','people','Students'],['attendance','check','Attendance'],['academics','book','Academics'],['assignments','case','Assignments'],...navs.slice(2,4),navs[1],navs[4],['evidence','book','Evidence center'],['activity','clock','Activity timeline'],['agents','case','Agent activity'],['updates','mail','Notifications'],['communication','mail','Staff Communication'],['settings','people','Settings']];
-const allowed=()=>modules.filter(([id])=>id==='communication'?role==='teacher'||role==='principal':staff()||role==='teacher'&&!['support','evidence','activity','agents'].includes(id)||role==='parent'&&['overview','students','academics','assignments','support','updates','settings'].includes(id));
+const parentPortal=createParentPortal({api,esc,icon,toast,onSignOut:login,onExpired:login});
+const modules=[...navs.slice(0,1),['students','people','Students'],['attendance','check','Attendance'],['academics','book','Academics'],['assignments','case','Assignments'],...navs.slice(2,4),navs[1],navs[4],['evidence','book','Evidence center'],['activity','clock','Activity timeline'],['agents','case','Agent activity'],['family','message','Family inbox'],['updates','mail','Notifications'],['settings','people','Settings']];
+const allowed=()=>modules.filter(([id])=>staff()||role==='teacher'&&!['support','evidence','activity','agents'].includes(id));
 function navigation(){
  $('#sidebar').innerHTML='<a href="#" class="brand" data-page="overview"><span class="brand-icon">'+icon('school',23)+'</span><span>SchoolPulse <b>AI</b><small>School operations</small></span></a><div class="school"><span class="school-icon">A</span><div><strong>Arbor Valley School</strong><small>Bengaluru campus</small></div></div><div class="navlabel">WORKSPACE</div><nav>'+allowed().map(([id,symbol,title])=>'<button data-page="'+id+'" '+(page===id?'aria-current="page"':'')+' class="'+(page===id?'active':'')+'">'+icon(symbol)+title+'</button>').join('')+'</nav><div class="side-foot"><div class="demo"><i></i><div><strong>Demo Data</strong><small>Synthetic records</small></div></div></div>';
  $('#top').innerHTML='<span class="top-label">Workspace <span>/</span> '+esc(modules.find(n=>n[0]===page)?.[2]||'Overview')+'</span><div class="top-right"><div class="search"><input id="search" type="search" placeholder="Search workspace" aria-label="Search workspace"><div id="search-results" hidden></div></div>'+button(icon('mail',17)+' '+workspace.actionCount,'data-page="updates" aria-label="Open updates"','quiet')+'<button class="user-chip" data-page="settings"><span class="avatar">'+esc(workspace.user.split(' ').map(s=>s[0]).join(''))+'</span><span>'+esc(workspace.user)+'<small>'+esc(roles[role])+'</small></span></button></div>';
 }
 function login(){
- role=null;workspace=null;agentData=null;agentRun=null;shownDate=null;student=null;selected=null;chat=[];chatOpen=false;document.body.classList.add('signed-out');
- $('#main').classList.remove('communication-page');
- $('#sidebar').innerHTML='';$('#top').innerHTML='';$('#assistant').innerHTML='';
- $('#main').innerHTML='<section class="login"><div class="login-art"><div class="brand-icon">'+icon('school',25)+'</div><h1>SchoolPulse AI</h1><p>Arbor Valley School · Bengaluru</p></div><div class="login-form"><div class="eyebrow">DEMO DATA · SYNTHETIC RECORDS</div><h2>Sign in to your workspace</h2><form id="login"><label>Demo account<select name="account">'+Object.entries(roles).map(([id,name])=>'<option value="'+id+'">'+esc(name)+'</option>').join('')+'</select></label><label>Password<input name="password" required type="password" autocomplete="current-password"></label><button class="btn primary">Sign in</button></form><details><summary>Demo passwords</summary><ul><li>Coordinator: Pulse-Coordinator-26</li><li>Principal: Pulse-Principal-26</li><li>Teacher: Pulse-Teacher-26</li><li>Parent: Pulse-Parent-26</li></ul></details></div></section>';
+  parentPortal.reset();
+  role=null;workspace=null;agentData=null;agentRun=null;familyData=null;csrf='';
+  shownDate=null;student=null;selected=null;chat=[];chatOpen=false;
+  document.body.classList.add('signed-out');
+
+  $('#sidebar').innerHTML='';
+  $('#top').innerHTML='';
+  $('#assistant').innerHTML='';
+
+  renderSignIn($('#main'), { api, icon, parentDemo, onSignIn: startSession });
 }
 function assistant(){
  $('#assistant').innerHTML=chatOpen?'<section class="assistant-panel" aria-label="SchoolPulse Assistant"><div class="panel-head"><div><h2>SchoolPulse Assistant</h2><p>'+esc(chat.findLast(m=>m.mode)?.mode||'School records and guidance')+'</p></div>'+button('Close','data-chat','quiet')+'</div><div class="chat-log" aria-live="polite">'+(chat.length?chat.map(m=>'<div class="chat-message '+(m.user?'mine':'')+'">'+esc(m.text)+(m.page?'<button class="btn quiet" data-page="'+esc(m.page)+'">Open '+esc(modules.find(n=>n[0]===m.page)?.[2]||'page')+'</button>':'')+'</div>').join(''):'<p>Ask about records or how to use your workspace.</p><div class="suggestions">'+(role==='teacher'?["What is my timetable tomorrow?","How do I mark attendance?"]:role==='parent'?["Show attendance","Show assignments"]:["Show attendance","Show today's school updates"]).map(prompt=>'<button class="btn secondary" data-prompt="'+esc(prompt)+'">'+esc(prompt)+'</button>').join('')+'</div>')+'</div><form id="chat-form"><label class="sr-only" for="question">Question</label><input id="question" required maxlength="500" placeholder="Ask about your school workspace"><button class="btn primary">Send</button></form></section>':button(icon('book',18)+' Ask SchoolPulse','data-chat','primary assistant-launch');
@@ -49,9 +82,9 @@ async function ask(question){
  finally{busy=false;assistant();$('#question')?.focus();}
 }
 function overview(){
- if(!staff())return headline('MY WORKSPACE',role==='teacher'?'Classroom overview':'Family overview',role==='teacher'?'Review your classes, attendance and pending coverage.':'Review your linked child’s records and school updates.')+school().overviewMetrics()+ '<div class="quick-actions">'+(role==='teacher'?button('Mark attendance','data-page="attendance"','primary')+button('My timetable','data-page="timetable"')+button('Staff Communication','data-page="communication"'):button('View student records','data-page="students"','primary')+button('School support updates','data-page="support"'))+'</div>';
+ if(!staff())return headline('MY WORKSPACE',role==='teacher'?'Classroom overview':'Family overview',role==='teacher'?'Review your classes, attendance and pending coverage.':'Review your linked child’s records and school updates.')+school().overviewMetrics()+ '<div class="quick-actions">'+(role==='teacher'?button('Mark attendance','data-page="attendance"','primary')+button('My timetable','data-page="timetable"'):button('View student records','data-page="students"','primary')+button('School support updates','data-page="support"'))+'</div>';
  const item=someCase();
- return (role==='principal'?'<div class="staff-entry">'+button('Staff Communication','data-page="communication"')+'</div>':'')+headline(new Date(workspace.date+'T12:00:00').toLocaleDateString('en-IN',{weekday:'long',day:'numeric',month:'long'}).toUpperCase(),'Operations overview','Review coverage, staffing and student follow-ups for the next school day.')+
+ return headline(new Date(workspace.date+'T12:00:00').toLocaleDateString('en-IN',{weekday:'long',day:'numeric',month:'long'}).toUpperCase(),'Operations overview','Review coverage, staffing and student follow-ups for the next school day.')+
  '<section class="hero"><div class="hero-copy"><div class="hero-label"><i></i> COVERAGE BRIEF</div><h2>Keep classes on track.</h2><p>Review school records and approve coverage or support plans in one workspace.</p>'+
  button(item&&!item.closed?'Open coverage case':icon('plus',16)+' Start coverage case',item&&!item.closed?'data-page="cases"':'data-new','light')+'</div></section>'+
  school().overviewMetrics()+
@@ -127,17 +160,10 @@ async function refreshAgents(){
 setInterval(refreshAgents,1700);
 function render(){
  document.body.classList.remove('signed-out');
- if(!allowed().some(n=>n[0]===page))page='overview';
  navigation();
- const main=$('#main');
- main.classList.toggle('communication-page',page==='communication');
- if(page==='communication'){
-  if(!main.querySelector('iframe'))main.innerHTML='<iframe title="Staff Communication" src="/staff/panel" allow="microphone"></iframe>';
-  $('#assistant').innerHTML='';
-  return;
- }
  const pages=school();
- $('#main').innerHTML=page==='agents'?agentPage(agentData,agentRun,esc,pill,headline):page==='overview'?overview():page==='cases'?casePage():page==='support'?support():page==='students'?pages.students(student):['attendance','academics','assignments','evidence','activity','updates'].includes(page)?pages[page]():page==='settings'?headline('ACCOUNT','Settings','Manage your current demo session.')+'<section class="panel panel-pad"><h2>'+esc(workspace.user)+'</h2><p>'+esc(roles[role])+'</p><p>Arbor Valley School · Asia/Kolkata</p>'+button('Sign out','data-logout','primary')+'</section>':tablePage(page);
+ if(!allowed().some(n=>n[0]===page))page='overview';
+ $('#main').innerHTML=page==='family'?familyPage(familyData,familyType,esc,headline):page==='agents'?agentPage(agentData,agentRun,esc,pill,headline):page==='overview'?overview():page==='cases'?casePage():page==='support'?support():page==='students'?pages.students(student):['attendance','academics','assignments','evidence','activity','updates'].includes(page)?pages[page]():page==='settings'?headline('ACCOUNT','Settings','Manage your current demo session.')+'<section class="panel panel-pad"><h2>'+esc(workspace.user)+'</h2><p>'+esc(roles[role])+'</p><p>Arbor Valley School · Asia/Kolkata</p>'+button('Sign out','data-logout','primary')+'</section>':tablePage(page);
  assistant();
  if(page==='agents')void refreshAgents();
 }
@@ -152,7 +178,10 @@ document.addEventListener('click',event=>{
  if(!control||busy)return;
  event.preventDefault();
  const d=control.dataset;
- if(d.page){page=d.page;student=null;tab='plan';newCase=false;render();window.scrollTo(0,0);}
+ if(d.page){
+ page=d.page;student=null;tab='plan';newCase=false;render();window.scrollTo(0,0);
+ if(page==='family')api('family').then(data=>{familyData=data;if(page==='family'&&role&&role!=='parent')render();}).catch(error=>{if(error.status===401)login();else toast(error.message);});
+ }
  else if(d.student){student=d.student;page='students';render();}
  else if(d.agentRun){agentRun=d.agentRun;render();}
  else if(d.agentAction)act(async()=>{await api('agents',{action:d.agentAction,id:d.runId});agentData=null;},'Agent request recorded.');
@@ -172,6 +201,15 @@ document.addEventListener('click',event=>{
  }else if(d.support)act(()=>api('support',{id:d.id,action:d.support}),'Support plan updated.');
 });
 document.addEventListener('change',event=>{
+ if(event.target.id==='family-publish-kind'){familyType=event.target.value;render();$('#family-publish-kind')?.focus();return;}
+ if(event.target.id==='family-publish-scope'){
+  const form=event.target.form, scope=event.target.value;
+  for(const row of form.querySelectorAll('[data-family-scope]')){
+   row.hidden=row.dataset.familyScope!==scope;
+   row.querySelector('select').disabled=row.hidden;
+  }
+  return;
+ }
  if(event.target.id==='timetable-date'&&event.target.value){shownDate=event.target.value;api('workspace?date='+encodeURIComponent(shownDate)).then(data=>{workspace.selectedTimetable=data.timetable;render();}).catch(error=>toast(error.message));return;}
  if(event.target.id==='case-select'){selected=event.target.value;render();return;}
  const form=event.target.closest('form[data-school="attendance"]');
@@ -189,9 +227,19 @@ document.addEventListener('input',event=>{
 document.addEventListener('submit',event=>{
  event.preventDefault();
  const form=event.target;
- if(form.id==='login'){
- const credentials=Object.fromEntries(new FormData(form));api('login',credentials).then(refresh).catch(error=>toast(error.message));
- }else if(form.id==='chat-form')ask($('#question').value);
+ if(form.id==='chat-form')ask($('#question').value);
+ else if(form.dataset.familyForm){
+ const data=new FormData(form,event.submitter);
+ const action=form.dataset.familyForm;
+ act(async()=>{
+  let payload=Object.fromEntries(data);
+  if(action==='material')payload={assignment:payload.assignment,file:await encodeAttachment(data.get('file'))};
+  if(action==='link')payload={account:payload.account,student:payload.student,profile:data.has('profile'),health:data.has('health'),remove:payload.decision==='remove'};
+  if(action==='publish')payload={kind:payload.kind,scope:payload.scope,target:payload.target,data:Object.fromEntries(
+   [...data].filter(([name,value])=>name.startsWith('field-')&&value!=='').map(([name,value])=>[name.slice(6),form.elements[name].dataset.familyMoney?Math.round(Number(value)*100):value]))};
+  await api('family',{action,...payload});
+ },'Saved to the family portal.');
+ }
  else if(form.dataset.school){
  const values=Object.fromEntries(new FormData(form));const action=form.dataset.school;
  if(action==='attendance'){values.period=Number(values.period);values.rows=Object.fromEntries(Object.entries(values).filter(([id])=>/^s\d+$/.test(id)));}
@@ -203,4 +251,18 @@ document.addEventListener('submit',event=>{
  }else if(form.id==='support-form')act(()=>api('support',{action:'refer',student:$('#student').value}),'Referral ready for review.');
  else if(form.classList.contains('review-form'))act(()=>api('support',{id:form.dataset.id,action:'close',outcome:new FormData(form).get('outcome')}),'Follow-up recorded.');
 });
-refresh().catch(error=>{if(error.status===401)login();else $('#main').textContent=error.message;});
+async function boot(){
+ try{
+  const [options,identity]=await Promise.all([
+   api('login-options'),
+   api('session').catch(error=>{if(error.status===401)return null;throw error;})
+  ]);
+  parentDemo=options.parentDemo;
+  if(identity)await startSession(identity);
+  else login();
+ }catch(error){
+  $('#main').textContent=error.message;
+  $('#main').setAttribute('role','alert');
+ }
+}
+void boot();

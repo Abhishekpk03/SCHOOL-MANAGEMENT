@@ -5,7 +5,7 @@ import {GeminiReasoner,type ModelInput,type Reasoner} from './agents-model.ts';
 import {createAgentRuntime} from './agents-runtime.ts';
 import {makeTools,type Event} from './agents-tools.ts';
 import {approve,propose,respond,type Case} from './workflow.ts';
-import {seed,mutate,schoolDate,students,type State} from './school.ts';
+import {seed,mutate,record,schoolDate,students,type State} from './school.ts';
 
 function setup(model?:Reasoner){
  const db=new DatabaseSync(':memory:');
@@ -20,14 +20,17 @@ function coverage():Case{
 }
 test('LangGraph invokes configured Gemini for relevant agents and checks authoritative approval',async()=>{
  const received:{prompt:string;context:any}[]=[];
- const provider=new GeminiReasoner('fake-key','gemini-2.5-flash',async(url,init)=>{
-  assert.match(String(url),/generativelanguage.googleapis.com/);
+ const provider=new GeminiReasoner(' fake-key ',' models/gemini-3.5-flash-lite ',async(url,init)=>{
+  assert.equal(String(url),'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent');
+  assert.equal(init?.method,'POST');
   assert.equal(new Headers(init?.headers).get('x-goog-api-key'),'fake-key');
   const payload=JSON.parse(String(init?.body)), context=JSON.parse(payload.contents[0].parts[0].text);
-  received.push({prompt:payload.systemInstruction.parts[0].text,context});
-  const schema=payload.generationConfig.responseSchema;
+  const schema=payload.generationConfig.responseJsonSchema;
+  assert.equal(payload.generationConfig.responseMimeType,'application/json');
+  assert.equal(schema.type,'object');
   const output=context.permitted?{agents:context.required,summary:'Scoped staffing review.'}:{summary:'Review verified records.',next:'review',focus:schema.properties.focus.enum[0]};
-  return Response.json({candidates:[{content:{parts:[{text:JSON.stringify(output)}]}}]});
+  received.push({prompt:payload.systemInstruction.parts[0].text,context});
+  return Response.json({candidates:[{finishReason:'STOP',content:{parts:[{thought:true,text:'Ignored'},{text:JSON.stringify(output)}]}}]});
  });
  const {state,runtime,e}=setup(provider);
  const item=coverage();state.cases.push(item);
@@ -40,11 +43,28 @@ test('LangGraph invokes configured Gemini for relevant agents and checks authori
  assert.equal(run.approval?.status,'pending');
  assert.equal(item.plan?.approved,false);
  assert.equal(received.length,3);
+ assert.ok(run.trace.some(row=>row.agent==='master'&&row.mode===provider.name));
+ assert.ok(run.findings.every(finding=>finding.mode===provider.name));
  assert.deepEqual(received[2].context.validatedHandoffs.map((f:any)=>f.agent),['teacher']);
  assert.doesNotMatch(JSON.stringify(received),/Rohan|Ishaan|shah/);
  assert.throws(()=>approve(item,1,{p2:'shah'}),/no longer eligible/);
  approve(item,1,{});
  assert.equal(runtime.dashboard().runs[0].approval?.status,'approved');
+});
+
+test('queued coverage reviews stay linked to the version proposed by their event',async()=>{
+ const {state,runtime}=setup();
+ const item=coverage();state.cases.push(item);
+ record(state.school!,'coordinator','COVERAGE_PROPOSED',item.id,'Initial plan');
+ runtime.enqueueNew(undefined,state,'coordinator');
+ approve(item,1,{});
+ respond(item,'p1','decline');
+ await runtime.step();
+ const run=runtime.dashboard().runs[0];
+ assert.equal(run.approval?.version,1);
+ assert.equal(run.approval?.status,'superseded');
+ assert.equal(item.plan?.version,2);
+ assert.equal(item.plan?.approved,false);
 });
 
 test('substitute rejection reaches monitoring and preserves unaffected assignments',async()=>{
@@ -83,6 +103,49 @@ test('attendance submits scoped signals; communication requires staff approval a
  runtime.confirmCommunication(state,job.id,'principal','approve');
  assert.equal(runtime.dashboard().runs[0].decision?.decision,'approved · simulated dispatch recorded');
  assert.throws(()=>runtime.confirmCommunication(state,job.id,'principal','approve'),/already reviewed/);
+ const rejected=e('SUPPORT_APPROVE','another-support');
+ state.support.push({...state.support[0],id:rejected.entity});
+ runtime.enqueue(rejected);
+ await runtime.step();
+ runtime.confirmCommunication(state,rejected.id,'coordinator','reject');
+ assert.equal(runtime.dashboard().runs.find(row=>row.id===rejected.id)?.approval?.status,'rejected');
+});
+
+test('specialists use their assigned tools and parent homework events stay scoped to the submitting child',async()=>{
+ const {state,runtime,e}=setup();
+ const d=state.school!;
+ const item=coverage();state.cases.push(item);
+ mutate(d,'parent',{action:'submit',id:'a1',student:'s1',text:'Private homework notes'},'s1','PAR001');
+ const submitted=d.activity[0];
+ runtime.enqueueNew(undefined,state,'parent');
+ await runtime.step();
+ const homework=runtime.dashboard().runs.find(run=>run.id===submitted.id)!;
+ assert.deepEqual(homework.selected,['academic']);
+ assert.equal(homework.findings[0].mode,'Deterministic fallback');
+ assert.match(homework.findings[0].summary,new RegExp(`^${d.marks.filter(mark=>mark.student==='s1').length} relevant mark records and 1 linked assignments`));
+ assert.doesNotMatch(JSON.stringify(homework),/Ishaan|Tara|Private homework|PAR001/);
+ const tools=makeTools(()=>state,()=> 'none');
+ assert.throws(()=>tools('academic','finance_inventory',e('FINANCE_REVIEW')),/allowlist/);
+ assert.throws(()=>tools('monitor','coverage_progress',e('COVERAGE_REPLANNED',item.id,'parent')),/scope/);
+ assert.deepEqual(tools('academic','academic_summary',e('ASSIGNMENT_SUBMITTED','a1','parent',['s1','s2'])).facts,
+  {marks:0,assignments:0,avg:null});
+
+ const checks=[
+  [e('ATTENDANCE_SUBMITTED','8A','teacher',['s1']),['attendance','support'],['attendance_summary','support_evidence']],
+  [e('COVERAGE_PROPOSED',item.id),['teacher','timetable','resource'],['eligible_substitutes','timetable_check','room_usage']],
+  [e('CLASS_VERIFIED',item.id),['monitor'],['coverage_progress','verification_state']],
+  [e('SUPPORT_REFERRED'),['support','communication'],['support_evidence','communication_status']],
+  [e('FINANCE_REVIEW'),['finance'],['finance_inventory']]
+ ] as const;
+ for(const [job,specialists,toolNames] of checks){
+  runtime.enqueue(job);
+  await runtime.step();
+  const run=runtime.dashboard().runs.find(row=>row.id===job.id)!;
+  assert.equal(run.status,'complete');
+  assert.deepEqual(run.findings.map(finding=>finding.agent),specialists);
+  assert.deepEqual(run.trace.filter(row=>row.ok).map(row=>row.tool),['event_scope',...toolNames]);
+  assert.ok(run.trace.some(row=>row.task==='Verify'));
+ }
 });
 
 test('worker recovers persisted state and labels provider failures',async()=>{
@@ -101,15 +164,38 @@ test('worker recovers persisted state and labels provider failures',async()=>{
  const failed=recreated.dashboard().runs[0];
  assert.equal(failed.status,'failed');
  assert.ok(failed.trace.some(row=>row.ok===false));
- assert.equal(recreated.retry(forbidden.id),true);
+ for(const attempt of [2,3]){
+  assert.equal(recreated.retry(forbidden.id),true);
+  await recreated.step();
+  assert.equal(recreated.dashboard().runs[0].status,'failed');
+  assert.equal(recreated.dashboard().runs[0].attempts,attempt);
+ }
+ assert.equal(recreated.retry(forbidden.id),false);
 });
 
 test('Gemini retries transient errors once and never retries denied credentials',async()=>{
  let requests=0;
- const sample={instructions:'Test',context:{},schema:{type:'OBJECT'}};
+ const sample:ModelInput={instructions:'Test',context:{},schema:{type:'object'}};
  const provider=new GeminiReasoner('test','gemini-2.5-flash',async()=>{requests++;return new Response('',{status:requests===1?429:401});});
  await assert.rejects(()=>provider.generate(sample),/401/);
  assert.equal(requests,2);
+});
+
+test('Gemini HTTP 404 enables deterministic fallback without exposing the provider error body',async()=>{
+ let requests=0;
+ const provider=new GeminiReasoner('test',undefined,async()=>{
+  requests++;
+  return Response.json({error:{message:'Private provider details'}},{status:404});
+ });
+ const {runtime,e}=setup(provider);
+ runtime.enqueue(e('RESOURCE_REVIEW'));
+ await runtime.step();
+ const run=runtime.dashboard().runs[0];
+ assert.equal(run.status,'complete');
+ assert.equal(requests,2); // One request for the orchestrator and one for the specialist.
+ assert.equal(run.findings[0].mode,'Deterministic fallback');
+ assert.match(run.findings[0].summary,/HTTP 404.*GEMINI_MODEL/);
+ assert.doesNotMatch(JSON.stringify(run),/Private provider details/);
 });
 
 test('an expired worker lease resumes the saved graph phase',async()=>{
@@ -129,4 +215,30 @@ test('an expired worker lease resumes the saved graph phase',async()=>{
  assert.equal(completed.trace[0].summary,'Previously checkpointed observation');
  assert.equal(seen.length,1);
  assert.equal((seen[0] as {agent:string}).agent,'finance');
+});
+
+test('a worker with an expired lease cannot replace a recovered run',async()=>{
+ let signalEntered!:()=>void;
+ let sendReply!:(value:unknown)=>void;
+ const entered=new Promise<void>(resolve=>{signalEntered=resolve;});
+ const reply=new Promise<unknown>(resolve=>{sendReply=resolve;});
+ const model:Reasoner={name:'Gemini mock',async generate(){signalEntered();return reply;}};
+ const {db,state,runtime,e}=setup(model);
+ const event=e('FINANCE_REVIEW');runtime.enqueue(event);
+ const previous=runtime.step();
+ try {
+  await entered;
+  db.prepare('UPDATE agent_runs SET lease_until=0 WHERE id=?').run(event.id);
+  const recovery=createAgentRuntime(db,()=>state);
+  assert.equal(await recovery.step(),true);
+  const recovered=recovery.dashboard().runs[0];
+  assert.equal(recovered.status,'complete');
+  assert.equal(recovered.attempts,2);
+  sendReply({agents:['finance'],summary:'Stale response'});
+  await previous;
+  assert.deepEqual(recovery.dashboard().runs[0],recovered);
+ } finally {
+  sendReply(null);
+  await previous;
+ }
 });

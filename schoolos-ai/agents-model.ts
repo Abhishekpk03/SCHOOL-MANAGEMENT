@@ -1,45 +1,102 @@
-export type Schema = {type:string; properties?:Record<string,Schema>; required?:string[]; items?:Schema; enum?:string[]};
-export type ModelInput = {instructions:string; context:unknown; schema:Schema};
-export interface Reasoner {name:string; generate(input:ModelInput):Promise<unknown>}
+import { setTimeout as delay } from 'node:timers/promises';
+
+export type Schema = {
+  type: 'object' | 'array' | 'string' | 'number' | 'integer' | 'boolean';
+  properties?: Record<string, Schema>;
+  required?: string[];
+  items?: Schema;
+  enum?: string[];
+};
+export type ModelInput = { instructions: string; context: unknown; schema: Schema; signal?: AbortSignal };
+export interface Reasoner { name: string; generate(input: ModelInput): Promise<unknown> }
+
+type GenerateContentResponse = {
+  candidates?: { finishReason?: string; content?: { parts?: { text?: string; thought?: boolean }[] } }[];
+};
+
+const defaultModel = 'gemini-3.5-flash-lite';
+const attemptTimeout = 6000;
+
+export class GeminiError extends Error {
+  readonly retryable: boolean;
+
+  constructor(message: string, retryable = false) {
+    super(message);
+    this.retryable = retryable;
+  }
+}
+
+export function geminiFailure(error: unknown) {
+  return error instanceof GeminiError ? error.message : 'Gemini request or structured response failed.';
+}
+
+function requestFailure(error: unknown, timedOut: boolean) {
+  if (error instanceof GeminiError) return error;
+  if (timedOut) return new GeminiError('Gemini request timed out.', true);
+  if (error instanceof SyntaxError) return new GeminiError('Gemini returned malformed JSON.');
+  const cause = error instanceof Error ? error.cause as NodeJS.ErrnoException | undefined : undefined;
+  if (cause?.code === 'EAI_AGAIN' || cause?.code === 'ENOTFOUND') {
+    return new GeminiError('Gemini API hostname could not be resolved.', true);
+  }
+  return new GeminiError('Gemini API could not be reached.', true);
+}
 
 export class GeminiReasoner implements Reasoner {
- readonly name:string;
- private readonly key:string;
- private readonly model:string;
- private readonly request:typeof fetch;
- constructor(key:string, model='gemini-2.5-flash', request=fetch) {
-  this.key=key;this.model=model;this.request=request;
-  if(!/^[a-zA-Z0-9._-]+$/.test(model))throw Error('Invalid Gemini model identifier.');
-  this.name='Gemini · '+model;
- }
- async generate(input:ModelInput):Promise<unknown> {
-  const url='https://generativelanguage.googleapis.com/v1beta/models/'+this.model+':generateContent';
-  for(let attempt=1; attempt<=2; attempt++){
-   try{
-    const response=await this.request(url,{
-     method:'POST',
-     headers:{'x-goog-api-key':this.key,'content-type':'application/json'},
-     signal:AbortSignal.timeout(6000),
-     body:JSON.stringify({systemInstruction:{parts:[{text:input.instructions}]},
-      contents:[{role:'user',parts:[{text:JSON.stringify(input.context)}]}],
-      generationConfig:{responseMimeType:'application/json',responseSchema:input.schema,maxOutputTokens:1536,temperature:0.15}})
-    });
-    if(!response.ok){
-     const error=Object.assign(Error('Gemini returned HTTP '+response.status+'.'),{retryable:response.status===408||response.status===429||response.status>=500});
-     await response.body?.cancel();
-     throw error;
-    }
-    const data=await response.json();
-    const parts=data.candidates?.[0]?.content?.parts as {text?:string;thought?:boolean}[]|undefined;
-    const text=parts?.filter(part=>!part.thought).map(part=>part.text??'').join('');
-    if(!text)throw Object.assign(Error('Gemini returned no structured answer.'),{retryable:false});
-    return JSON.parse(text);
-   }catch(error){
-    const issue=error as {retryable?:boolean;name?:string;message?:string};
-    if(attempt===2||issue.retryable===false)throw Error(issue.retryable!==undefined?issue.message:'Gemini request or structured response failed.');
-    await new Promise(resolve=>setTimeout(resolve,250));
-   }
+  readonly name: string;
+  private readonly key: string;
+  private readonly model: string;
+  private readonly request: typeof fetch;
+
+  constructor(key: string, model = defaultModel, request: typeof fetch = fetch) {
+    this.key = key.trim();
+    this.model = model.trim().replace(/^models\//, '') || defaultModel;
+    this.request = request;
+    if (!this.key) throw new GeminiError('GEMINI_API_KEY is empty.');
+    if (!/^[a-zA-Z0-9._-]+$/.test(this.model)) throw new GeminiError('GEMINI_MODEL is not a valid Gemini model ID.');
+    this.name = 'Gemini · ' + this.model;
   }
-  throw Error('Gemini retry budget exhausted.');
- }
+
+  async generate(input: ModelInput): Promise<unknown> {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${this.model}:generateContent`;
+    const body = JSON.stringify({
+      systemInstruction: { parts: [{ text: input.instructions }] },
+      contents: [{ role: 'user', parts: [{ text: JSON.stringify(input.context) }] }],
+      generationConfig: { responseMimeType: 'application/json', responseJsonSchema: input.schema, maxOutputTokens: 2048 }
+    });
+
+    for (const attempt of [1, 2]) {
+      input.signal?.throwIfAborted();
+      const deadline = AbortSignal.timeout(attemptTimeout);
+      const signal = input.signal ? AbortSignal.any([input.signal, deadline]) : deadline;
+      try {
+        const response = await this.request(url, {
+          method: 'POST', headers: { 'x-goog-api-key': this.key, 'content-type': 'application/json' },
+          signal, body
+        });
+        if (!response.ok) {
+          void response.body?.cancel().catch(() => {});
+          const status = response.status;
+          const guidance = status === 404 ? ' Check GEMINI_MODEL and this project’s model access.' :
+            status === 401 || status === 403 ? ' Check GEMINI_API_KEY and its API permissions.' : '';
+          throw new GeminiError(`Gemini returned HTTP ${status} for ${this.model} on v1beta generateContent.${guidance}`,
+            status === 408 || status === 429 || status >= 500);
+        }
+
+        const data = await response.json() as GenerateContentResponse | null;
+        const candidate = data?.candidates?.[0];
+        const parts = candidate?.content?.parts;
+        const answer = Array.isArray(parts) ? parts.filter(part => !part?.thought).map(part => part?.text ?? '').join('') : '';
+        if (!answer || (candidate?.finishReason && candidate.finishReason !== 'STOP')) {
+          throw new GeminiError('Gemini returned no complete structured answer.');
+        }
+        return JSON.parse(answer);
+      } catch (error) {
+        input.signal?.throwIfAborted();
+        const failure = requestFailure(error, deadline.aborted);
+        if (attempt === 2 || !failure.retryable) throw failure;
+        await delay(250, undefined, { signal: input.signal });
+      }
+    }
+    throw new GeminiError('Gemini retry limit reached.');
+  }
 }

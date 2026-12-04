@@ -1,4 +1,4 @@
-import {schoolDate,view,type State,type Role} from './school.ts';
+import {schoolDate,staff,view,type State,type Role} from './school.ts';
 import {candidates,leave,timetable} from './workflow.ts';
 
 export const agents={
@@ -15,7 +15,7 @@ export const agents={
 } as const;
 export type Agent = keyof typeof agents;
 export type Tool = (typeof agents)[Agent]['tools'][number];
-export type Event = {id:string;type:string;entity:string;role:Role;at:string;subjectIds?:string[]};
+export type Event = {id:string;type:string;entity:string;role:Role;at:string;subjectIds?:string[];coverageVersion?:number};
 export type Evidence={summary:string;facts:Record<string,unknown>};
 const routes:Record<string,Agent[]>={
  ATTENDANCE_SUBMITTED:['attendance','support'],ATTENDANCE_CORRECTED:['attendance','support'],
@@ -27,12 +27,16 @@ const routes:Record<string,Agent[]>={
  FINANCE_REVIEW:['finance'],RESOURCE_REVIEW:['resource'],COMMUNICATION_APPROVED:['communication'],COMMUNICATION_REJECTED:['communication']
 };
 export function eventRoute(type:string):Agent[]{return routes[type]??[];}
+export const isCoverageProposal=(type:string)=>type==='COVERAGE_PROPOSED'||type==='COVERAGE_REPLANNED';
 export type Approval={kind:'coverage'|'support'|'communication';entity:string;version?:number;status:'pending'|'approved'|'rejected'|'superseded';summary:string};
 export function approvalFor(event:Event,state:State):Approval|null {
  const coverage=state.cases.find(c=>c.id===event.entity);
  const support=state.support.find(c=>c.id===event.entity);
- if(['COVERAGE_PROPOSED','COVERAGE_REPLANNED'].includes(event.type)&&coverage?.plan)
- return {kind:'coverage',entity:coverage.id,version:coverage.plan.version,status:coverage.plan.approved?'approved':'pending',summary:'Review and approve coverage plan v'+coverage.plan.version+' in Coverage Cases.'};
+ if(isCoverageProposal(event.type)&&coverage?.plan){
+  const version=event.coverageVersion??coverage.plan.version;
+  const status=version!==coverage.plan.version?'superseded':coverage.plan.approved?'approved':'pending';
+  return {kind:'coverage',entity:coverage.id,version,status,summary:'Coverage plan v'+version+' · open Coverage Cases to see the current plan.'};
+ }
  if(event.type==='SUPPORT_REFERRED'&&support)
  return {kind:'support',entity:support.id,status:support.status==='review'?'pending':'approved',summary:'Review the evidence and approve the intervention in Student Support.'};
  if(event.type==='SUPPORT_APPROVE'&&support)
@@ -44,16 +48,20 @@ export function makeTools(snapshot:()=>State, communicationStatus:(entity:string
   if(!(agents[agent].tools as readonly string[]).includes(tool))throw Error('Tool outside agent allowlist.');
   const state=snapshot();
   const d=state.school!;
-  const visible=view(d,event.role);
+  const parentStudent=event.role==='parent'&&event.type==='ASSIGNMENT_SUBMITTED'&&event.subjectIds?.length===1?event.subjectIds[0]:undefined;
+  const visible=view(d,event.role,parentStudent);
   const caseRecord=state.cases.find(c=>c.id===event.entity);
   const item=state.support.find(c=>c.id===event.entity);
   const periods=caseRecord?.periods??timetable;
-  const rows=caseRecord?.plan?.rows??[];
+  const plan=event.coverageVersion===undefined||caseRecord?.plan?.version===event.coverageVersion
+   ?caseRecord?.plan:caseRecord?.history.find(p=>p.version===event.coverageVersion);
+  const rows=plan?.rows??[];
   const scopedIds=new Set(visible.students.map(s=>s.id));
   const affected=new Set((event.subjectIds??[]).filter(id=>scopedIds.has(id)));
   if(event.type.startsWith('SUPPORT_')&&item&&scopedIds.has(item.student))affected.add(item.student);
   const requireStaff=()=>{
-   if(event.role!=='principal'&&event.role!=='coordinator'&&!['COVERAGE_REPLANNED','SUBSTITUTE_ACKNOWLEDGED','CLASS_VERIFIED'].includes(event.type))throw Error('School operations scope required.');
+   const teacherCoverage=event.role==='teacher'&&['COVERAGE_REPLANNED','SUBSTITUTE_ACKNOWLEDGED','CLASS_VERIFIED'].includes(event.type);
+   if(!staff(event.role)&&!teacherCoverage)throw Error('School operations scope required.');
   };
   switch(tool){
    case 'event_scope':return {summary:'Observed '+event.type.replaceAll('_',' ').toLowerCase()+'.',facts:{event:event.type,source:'synthetic demo school records'}};
@@ -63,7 +71,7 @@ export function makeTools(snapshot:()=>State, communicationStatus:(entity:string
     return {summary:recorded.length+' scoped attendance entries include '+absent+' absences.',facts:{records:recorded.length,absent}};
    }
    case 'eligible_substitutes':{
-    const request=d.requests.find(r=>r.id===event.entity&&(r.teacher==='shah'||event.role!=='teacher'));
+    const request=visible.requests.find(r=>r.id===event.entity);
     if(!caseRecord)return {summary:request?'A recorded leave request is '+request.status+'.':'No coverage case is linked to this event.',facts:{leaveStatus:request?.status??null}};
     requireStaff();
     const count=rows.map(row=>{
@@ -83,7 +91,7 @@ export function makeTools(snapshot:()=>State, communicationStatus:(entity:string
      occupied.add(key);
      if(caseRecord&&!candidates(p,rows.filter(r=>r.period!==row.period),caseRecord.excluded[row.period]??[],caseRecord.unavailable??leave,periods).some(person=>person.id===row.teacher))incompatible++;
     }
-    return {summary:rows.length+' planned periods checked; '+conflicts+' same-slot teacher conflicts and '+incompatible+' constraint exceptions.',facts:{periods:rows.length,conflicts,incompatible,version:caseRecord?.plan?.version??null}};
+    return {summary:rows.length+' planned periods checked; '+conflicts+' same-slot teacher conflicts and '+incompatible+' constraint exceptions.',facts:{periods:rows.length,conflicts,incompatible,version:plan?.version??null}};
    }
    case 'academic_summary':{
     const marks=visible.marks.filter(m=>affected.has(m.student));
@@ -114,9 +122,9 @@ export function makeTools(snapshot:()=>State, communicationStatus:(entity:string
    case 'coverage_progress':case 'verification_state':{
     requireStaff();
     const count=(status:string)=>rows.filter(r=>r.status===status).length;
-    const prior=caseRecord?.history.at(-1);
+    const prior=caseRecord?.history.find(p=>p.version===(plan?.version??0)-1);
     const changed=prior?rows.filter(r=>prior.rows.find(p=>p.period===r.period)?.teacher!==r.teacher).length:0;
-    return {summary:count('covered')+' verified, '+count('accepted')+' acknowledged, '+count('escalated')+' escalated. '+changed+' assignments changed from the prior plan.',facts:{verified:count('covered'),acknowledged:count('accepted'),awaiting:count('awaiting'),escalated:count('escalated'),changed,version:caseRecord?.plan?.version??null}};
+    return {summary:count('covered')+' verified, '+count('accepted')+' acknowledged, '+count('escalated')+' escalated. '+changed+' assignments changed from the prior plan.',facts:{verified:count('covered'),acknowledged:count('accepted'),awaiting:count('awaiting'),escalated:count('escalated'),changed,version:plan?.version??null}};
    }
   }
  };

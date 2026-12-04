@@ -4,9 +4,23 @@ export const users={
  coordinator:{name:'Priya Sharma',password:'Pulse-Coordinator-26',id:'coordinator'},
  principal:{name:'Anand Pai',password:'Pulse-Principal-26',id:'principal'},
  teacher:{name:'Rohan Shah',password:'Pulse-Teacher-26',id:'shah'},
- parent:{name:'Sahana Kulkarni',password:'Pulse-Parent-26',id:'guardian-s1'}
+parent:{name:'Parent Login',password:'',id:'parent'}
 };
+export const parentAccounts = [
+  { id: 'PAR001', name: 'Vikram Shah', mobile: '9100000001', student: 's1', active: true },
+  { id: 'PAR002', name: 'Pooja Reddy', mobile: '9100000002', student: 's2', active: true },
+  { id: 'PAR003', name: 'Rahul Rao', mobile: '9100000003', student: 's3', active: true },
+  { id: 'PAR004', name: 'Lakshmi Iyer', mobile: '9100000004', student: 's4', active: true },
+  { id: 'PAR005', name: 'Sanjay Das', mobile: '9100000005', student: 's5', active: false },
+  { id: 'PAR006', name: 'Maya Bose', mobile: '9100000006', student: 's6', active: true },
+  { id: 'PAR007', name: 'Neha Sharma', mobile: '9100000007', student: 's1', active: true },
+  { id: 'PAR008', name: 'Arjun Nair', mobile: '9100000008', student: 's2', active: true },
+  { id: 'PAR009', name: 'Kavita Rao', mobile: '9100000009', student: 's3', active: true },
+  { id: 'PAR010', name: 'Deepak Iyer', mobile: '9100000010', student: 's4', active: true }
+] as const;
+
 export const staff=(role:Role)=>role==='coordinator'||role==='principal';
+
 export const groups=['8A','7B','9A'];
 export const students=['Ishaan Kulkarni','Tara Menon','Aarav Bhat','Nisha Rao','Veda Pai','Neil Desai','Maya Shah','Dev Shetty','Aditi Kini','Arnav Rao','Sara Joseph','Vihaan Rao','Mira Reddy','Rishi Kumar','Rhea George','Kabir Bhat','Naina Das','Rahul Jain','Anya Reddy','Ojas Naik','Riya Jain','Advik Rao','Ira Bose','Adya Sen'].map((name,i)=>({id:'s'+(i+1),name,group:i===1?'7B':i===8?'8A':groups[Math.floor(i/8)]}));
 export const schoolDate=(offset=0)=>{
@@ -15,7 +29,8 @@ export const schoolDate=(offset=0)=>{
 };
 type Attendance={student:string;date:string;period:number;status:string};
 type Mark={student:string;date:string;subject:string;assessment:string;score:number};
-type Task={id:string;group:string;subject:string;title:string;instructions:string;due:string;submissions:Record<string,{text:string;at:string;grade?:number}>};
+type Submission={text:string;at:string;grade?:number;feedback?:string;attachment?:{id:string;name:string};submittedBy?:string|null};
+type Task={id:string;group:string;subject:string;title:string;instructions:string;due:string;submissions:Record<string,Submission>};
 type Leave={id:string;teacher:string;date:string;reason:string;status:'pending'|'approved'};
 type Signal={student:string;kind:'attendance'|'academic';evidence:string;recommendation:string;date:string};
 export type Activity={id:string;type:string;entity:string;actor:string;at:string;detail:string;status:'processed';payload?:Record<string,unknown>};
@@ -43,15 +58,41 @@ export function refreshSignals(d:Data, ids:string[]){
  }
 }
 export const canClass=(role:Role,group:string)=>staff(role)||(role==='teacher'&&group==='8A');
-export function view(d:Data,role:Role){
- const roster=students.filter(p=>canClass(role,p.group)||role==='parent'&&p.id==='s1');
- const ids=new Set(roster.map(p=>p.id));
- return {students:roster,attendance:d.attendance.filter(r=>ids.has(r.student)),marks:d.marks.filter(r=>ids.has(r.student)),assignments:d.assignments.filter(a=>canClass(role,a.group)||role==='parent'&&a.group==='8A').map(a=>role==='parent'?{...a,submissions:Object.fromEntries(Object.entries(a.submissions).filter(([id])=>ids.has(id)))}:a),requests:d.requests.filter(r=>staff(role)||role==='teacher'&&r.teacher==='shah'),signals:staff(role)?d.signals:[],activity:staff(role)?d.activity:[],date:schoolDate()};
+export function view(d:Data,role:Role,parentStudent?:string){
+  const roster=students.filter(p=>
+    canClass(role,p.group) ||
+    (role==='parent' && p.id===parentStudent)
+  );
+
+  const ids=new Set(roster.map(p=>p.id));
+  const groupsForParent=new Set(roster.map(p=>p.group));
+
+  return {
+    students:roster,
+    attendance:d.attendance.filter(r=>ids.has(r.student)),
+    marks:d.marks.filter(r=>ids.has(r.student)),
+    assignments:d.assignments
+      .filter(a=>canClass(role,a.group) ||
+        (role==='parent' && groupsForParent.has(a.group)))
+      .map(a=>({...a,submissions:Object.fromEntries<Submission>(
+        Object.entries(a.submissions).filter(([id])=>role!=='parent'||ids.has(id)).map(([id,submission]):[string,Submission]=>{
+          if(role==='parent')return [id,submission];
+          const {submittedBy:_owner,...details}=submission;
+          return [id,details];
+        })
+      )})),
+    requests:d.requests.filter(r=>
+      staff(role)||(role==='teacher'&&r.teacher==='shah')
+    ),
+    signals:staff(role)?d.signals:[],
+    activity:staff(role)?d.activity:[],
+    date:schoolDate()
+  };
 }
 function check(condition:unknown,message:string):asserts condition{if(!condition)throw Error(message);}
 function validDate(date:string){return /^\d{4}-\d{2}-\d{2}$/.test(date)&&!Number.isNaN(Date.parse(date))&&new Date(date).toISOString().slice(0,10)===date;}
-export function mutate(d:Data,role:Role,input:any){
- const {action,group,date,student}=input;
+export function mutate(d:Data,role:Role,input:any,parentStudent?:string,parentAccount?:string){
+         const {action,group,date,student}=input;
  const key=typeof input.key==='string'&&input.key.length<=100?users[role].id+':'+input.key:null;
  if(key&&d.keys.includes(key))return;
  let event:string,entity:string,detail:string;
@@ -80,17 +121,20 @@ export function mutate(d:Data,role:Role,input:any){
  event='ASSIGNMENT_CREATED';detail=input.title.slice(0,100)+' · '+group;
  }else if(action==='submit'||action==='grade'){
  const task=d.assignments.find(a=>a.id===input.id), pupil=students.find(p=>p.id===student);
- check(task&&pupil&&pupil.group===task.group&&(canClass(role,task.group)||(action==='submit'&&role==='parent'&&student==='s1')),'Assignment unavailable.');
+ check(task&&pupil&&pupil.group===task.group&&(canClass(role,task.group)||(action==='submit'&&role==='parent'&&student===parentStudent)),'Assignment unavailable.');
  if(action==='submit'){
- check(typeof input.text==='string'&&input.text.trim()&&task.submissions[student]?.grade===undefined,'Enter a submission. Graded work cannot be replaced.');
- task.submissions[student]={text:input.text.trim().slice(0,1000),at:new Date().toISOString()};
+ check(typeof input.text==='string'&&(input.text.trim()||(role==='parent'&&input.attachment))&&task.submissions[student]?.grade===undefined,'Enter a submission. Graded work cannot be replaced.');
+ task.submissions[student]={text:input.text.trim().slice(0,1000),at:new Date().toISOString(),submittedBy:role==='parent'?parentAccount:null,...(role==='parent'&&input.attachment?{attachment:input.attachment}:{})};
  }else{
  check(task.submissions[student]&&Number.isFinite(input.score)&&input.score>=0&&input.score<=100,'A valid submission and grade are required.');
+ check(input.feedback===undefined||(typeof input.feedback==='string'&&input.feedback.length<=1000),'Enter feedback up to 1,000 characters.');
  task.submissions[student].grade=input.score;
+ if(input.feedback!==undefined)task.submissions[student].feedback=input.feedback.trim();
  const assessment=task.title+' · assignment '+task.id;
  d.marks=d.marks.filter(row=>!(row.student===student&&row.assessment===assessment));
- d.marks.push({student,date:schoolDate(),subject:task.subject,assessment,score:input.score});payload={students:[student]};
+ d.marks.push({student,date:schoolDate(),subject:task.subject,assessment,score:input.score});
  }
+ payload={students:[student]};
  event=action==='submit'?'ASSIGNMENT_SUBMITTED':'ASSIGNMENT_GRADED';entity=task.id;detail=task.title;
  }else if(action==='leave'){
  const teacher=role==='teacher'?'shah':input.teacher;

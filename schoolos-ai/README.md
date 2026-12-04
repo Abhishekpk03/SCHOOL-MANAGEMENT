@@ -1,19 +1,43 @@
 # SchoolPulse AI
 
-SchoolPulse AI is the in-place redesign of the SchoolOS AI demo for the Agentic AI track. It retains the Node.js, TypeScript and SQLite stack. Real mode is the default and starts with empty operational datasets. See the [Phase 2 Data Hub guide](docs/data-hub.md).
+SchoolPulse AI is the in-place redesign of the SchoolOS AI demo for the Agentic AI track. It retains the Node.js, TypeScript and SQLite stack. The app is local-only and uses synthetic school records.
 
 ## Start and test
 
-Requirements: Node.js 26 or later. Install LangGraph and its locked dependencies with `npm ci`.
+Use Node.js 26 or later. Run these commands from the repository root.
 
-```powershell
-cd 'C:\Users\abhis\OneDrive\Documents\AGENT AI\schoolos-ai'
+```bash
+cd schoolos-ai
 npm ci
-npm start
-npm test
+npm run dev
 ```
 
-Open [SchoolPulse AI](http://127.0.0.1:4317). In explicit demo mode, expand **Demo passwords** on the sign-in screen. Demo accounts include Coordinator, Principal, Teacher (Rohan Shah) and Parent (linked to Ishaan Kulkarni). Sign out from Settings to change accounts. The server derives the role from a signed-in session and scopes access on every request.
+You can also run `npm start` in `schoolos-ai`. The standalone localhost server defaults to development when no mode is set. Open [SchoolPulse AI](http://127.0.0.1:4317) and choose the account type. Sign out to switch accounts.
+
+| Development account | Mobile or password | Verification code |
+|---|---|---|
+| Parent · Vikram Shah · Ishaan Kulkarni (`s1`) | `9100000001` | `123456` |
+| Parent · Pooja Reddy · Tara Menon (`s2`) | `9100000002` | `123456` |
+| Teacher · Rohan Shah | `Pulse-Teacher-26` | |
+| Coordinator · Priya Sharma | `Pulse-Coordinator-26` | |
+| Principal · Anand Pai | `Pulse-Principal-26` | |
+
+For parent sign-in, select **Parent**. The form fills in the first active demo parent’s registered mobile number. You can also choose another demo account or enter its registered number. Select **Send OTP** to display the development code **123456**, then enter it or select **Use demo code**. Select **Verify OTP** to open the Parent Dashboard. The challenge expires after five minutes and is tied to the selected account and browser.
+
+Demo Parent OTP is available in development mode. Production parent sign-in requires an identity provider. The documented credentials are for the synthetic local workspace. Run `npx tsc --noEmit` and `npm test` in a second terminal while developing.
+
+## Parent portal
+
+The Parent Portal uses the existing SQLite database and student IDs. It reads the current attendance register, assessments, assignments, class timetable, and approved student-support updates. Parent accounts and links are migrated once from the existing demo account registry. A Coordinator or Principal can manage additional links and grant profile and health access in **Family inbox → Parent access**. The parent can then switch children from the header or **Children Overview**.
+
+- **Attendance and academics** show recorded periods, monthly calendars and trends, leave requests and their decisions, assessment history, subject comparisons, and downloadable PDFs.
+- **Homework** shows instructions, due dates, materials, submission status, grades, and teacher feedback, with a subject filter. Parents can upload PDF, TXT, PNG, JPEG, or WebP files up to 5 MiB. Each parent sees the notes and files they submitted. Staff can attach materials, download submissions, and grade through **Assignments**.
+- **Family inbox** lets staff review leave, meeting, and counselling requests, respond to messages, review feedback, and see time-stamped consent decisions. The Teacher account sees messages directed to it for its existing class.
+- **Publishing** in Family inbox supplies exam schedules (including practicals), school events and announcements, date-specific timetable periods and breaks, annual fee charges and recorded payments, transport schedules, authorized health and profile records, notifications, and consent forms. Fee entries use a school year. Exam marks appear under Examinations when their assessment title, subject, and date match the published exam. Publishing a fee payment records a transaction the school has already received.
+- **Notifications** are in-app records that can be read and filtered by category. Emergency announcements remain enabled. Parents can review unread replies in Communication.
+- **AI Parent Assistant** uses a read-only LangGraph flow with the existing Gemini adapter when available and local routing otherwise. Gemini receives only allowlisted general school vocabulary. The server builds factual answers from the selected child’s scoped records. The staff LangGraph workflows have separate permissions.
+
+The project includes synthetic attendance, assessments, timetable periods, and a homework example. Empty sections need records published by the school. Child profiles use initials as avatars. A payment gateway, verified payment webhook and reconciliation, live GPS, and outbound SMS/email/push are external integrations. The payment adapter contract is defined in `parent-integrations.ts`. The portal resolves balances on the server. Checkout stays unavailable until a real provider is configured. Parent sessions expire after eight hours and are stored in the running process.
 
 ## Data and configuration
 
@@ -27,7 +51,9 @@ $env:PORT = '4322'
 npm start
 ```
 
-Optional server environment variables are `SCHOOLOS_MODEL_URL` (a compatible chat-completions URL), `SCHOOLOS_MODEL_KEY` and `SCHOOLOS_MODEL`. With a provider configured, the assistant can classify a question into an allowed read-only intent. Replies are still constructed from authorized application records. The provider gets the question and intent labels only. Keep keys server-side and use synthetic data. Without a provider, the assistant labels its rules-based responses. Use DEMO_MODE=true with a separate database to run the original operations demo. It is disabled in real mode.
+No environment variables are required for `npm run dev`. Optional variables include `PORT` (default `4317`), `SCHOOLOS_DB` (default `data/schoolos.db`), and `SCHOOLOS_ORIGIN` for a single explicit frontend origin. Cookies are Secure in production and when the configured origin is HTTPS. To supply custom staff passwords, set `SCHOOLOS_TEACHER_PASSWORD`, `SCHOOLOS_COORDINATOR_PASSWORD`, and `SCHOOLOS_PRINCIPAL_PASSWORD` in server configuration. The built-in staff passwords are disabled in production.
+
+Optional server environment variables are `SCHOOLOS_MODEL_URL` (a compatible chat-completions URL), `SCHOOLOS_MODEL_KEY` and `SCHOOLOS_MODEL`. With a provider configured, the assistant can classify a question into an allowed read-only intent. Replies are still constructed from authorized application records. The provider gets the question and intent labels only. Keep keys server-side and use synthetic data. Without a provider, the assistant labels its rules-based responses. Set `DEMO_MODE=false` only after implementing a real repository and identity provider. The demo currently stops on that setting to avoid mixing data.
 
 ## Judge demo
 
@@ -45,7 +71,7 @@ Optional server environment variables are `SCHOOLOS_MODEL_URL` (a compatible cha
 - `public/app.js`, `public/school.js` and `public/style.css` implement the dashboard and operational screens.
 - `workflow.test.ts` and `school.test.ts` cover core workflow and authorization rules.
 
-The browser uses demo sign-in, local sessions and synthetic data. Notifications are local workspace records or coverage simulation, with no email/SMS delivery. No live model credentials were configured during testing. An in-process SQLite worker runs the agents. Timed reminders and external delivery retries remain separate work. Full intervention lifecycle, independent timetable editing, provider delivery, production identity and multi-school isolation, and real-school database integration remain open. See [verification](docs/verification.md) for checked behavior.
+The local app uses demo sign-in, process-local sessions and synthetic data. Notifications are portal records or coverage simulation. Tests exercise Gemini routing with controlled responses. An in-process SQLite worker runs the agents. Timed reminders and external delivery retries remain separate work. Full intervention lifecycle, independent timetable editing, provider delivery, production identity and multi-school isolation, and real-school database integration remain open. See [verification](docs/verification.md) for checked behavior.
 
 ## Multi-agent operations
 
@@ -53,9 +79,11 @@ Sign in as Coordinator or Principal and open **Agent activity**. Existing attend
 
 ### Gemini setup
 
-Set the server process environment variable `GEMINI_API_KEY` to your Google Gemini API key, then restart with `npm start`. Optionally set `GEMINI_MODEL` to change the default model, `gemini-2.5-flash`. Keep the key in server-side configuration. The existing Copilot provider configuration remains independent.
+Set the server process environment variable `GEMINI_API_KEY` to your Google Gemini API key, then restart with `npm start`. Optionally set `GEMINI_MODEL` to change the default model, `gemini-3.5-flash-lite`. Keep the key in server-side configuration. The existing Copilot provider configuration remains independent.
 
-Gemini receives a normalized event type and role-scoped evidence reduced to counts, booleans and statuses. The payload excludes student/staff names, free-text case notes, record IDs and message bodies. An absent key, unavailable API or invalid structured response activates a labelled deterministic fallback. Live Google credentials were unavailable during verification. The provider integration is tested with controlled HTTP responses.
+Gemini receives a normalized event type and role-scoped evidence reduced to counts, booleans and statuses. The Parent Assistant sends only keywords from its school vocabulary and answers from the selected child's authorized records. An absent key, unavailable API or invalid structured response activates a labelled deterministic fallback.
+
+To verify live execution, open **Agent activity**, select **Review room use**, and inspect the Master Orchestrator and Resource Management entries in the resulting trace. A Gemini label on a completed stage indicates it accepted a provider response. Check the server log when a stage reports deterministic fallback. For HTTP 404, confirm the configured model supports `generateContent` and is available to your Google project. Google recommends `gemini-3.5-flash-lite` in place of `gemini-2.5-flash`. [Google model deprecations](https://aistudio.google.com/docs/deprecations#gemini-2.5-flash-models)
 
 ### Agents and tools
 
@@ -68,7 +96,7 @@ Gemini receives a normalized event type and role-scoped evidence reduced to coun
 | Academic | Uses `academic_summary` for authorized grade and assignment aggregates. |
 | Student Support | Uses `support_evidence` to review attendance and academic signals. |
 | Communication | Uses `communication_status` to review draft and dispatch state. Staff review the original draft before simulated dispatch. |
-| Finance | Uses `finance_inventory` to check source availability. The project has no finance ledger. |
+| Finance | Uses `finance_inventory` to check source availability. This agent is independent of the parent portal fee ledger. |
 | Resource Management | Uses `room_usage` to check overlapping scheduled room use. The project has no separate inventory or booking database. |
 | Monitoring and Replanning | Uses `coverage_progress` and `verification_state` to check revisions, acknowledgements, outcomes and escalations. |
 
@@ -83,33 +111,3 @@ SQLite adds `agent_runs` for unique event IDs, checkpoints, tool and agent logs,
 **Demo:** Start a coverage case and open Agent Activity. Follow the approval back to Coverage Cases, approve the plan and decline the 8A assignment. Return to Agent Activity to show the replan and pending new version. Approve a student support case to try the additional demo communication review.
 
 Provider references: [Gemini structured output](https://ai.google.dev/gemini-api/docs/structured-output) and [LangGraph workflow documentation](https://docs.langchain.com/oss/javascript/langgraph/thinking-in-langgraph).
-
-
-## Phase 1 — Internal staff communication
-
-Open the [school dashboard](http://127.0.0.1:4317/), sign in as **Teacher** or **Principal**, and choose **Staff Communication**. The standalone staff entry remains available for invitations and account onboarding only as an alternate entry point. This workspace uses individual Principal and Teacher accounts. Existing demo role sign-ins stay separate and cannot authenticate to communication APIs, files or real-time streams.
-
-### Initial principal setup
-
-Start the server with a private, random value in the process environment variable `STAFF_SETUP_KEY`. For the local session started during implementation, the generated one-time key is in `data/staff-setup-key.txt`. Open **Set up your school**, enter that key, choose the principal email and password, and list the school's actual departments separated by commas. The setup endpoint rejects further setup once a school exists. Keep the setup key private.
-
-From **Invite staff**, generate a link for the teacher's email and optionally assign a department. The link lasts 48 hours and is single-use. Share it privately. Alternatively use a joining code and approve the request from **Staff accounts**. Rotating the code invalidates the previous one. Use Staff accounts to change department, approve or deactivate a teacher, and grant custom group creation.
-
-### Connecting different devices
-
-The default listener is loopback only. For real staff devices, put an HTTPS reverse proxy in front of the server, forward the `/staff` pages and APIs only, and set `STAFF_PUBLIC_ORIGIN` to the public HTTPS origin with no trailing slash. Leave `BIND_HOST` at its default when the proxy is on the same host. Disable buffering for `/staff/api/stream` and permit requests up to 12 MB. Invite links use the configured origin and cookies use the Secure attribute. The broader demonstration site has separate demo credentials and should remain local. A public HTTPS deployment has not been configured here.
-
-### Messaging and retention
-
-- Conversations support direct messages, custom groups, department groups created from setup, and principal-only school and departmental announcement channels. The default committees begin with the principal and can be populated from the directory.
-- Authenticated server-sent events notify members of changes. Reconnecting clients fetch current history and unread totals from SQLite. Delivery is recorded when a recipient's client fetches a message, and read is recorded when the conversation is visible. Group receipts show recipient counts.
-- The workspace supports replies, edits, soft deletion with audit history, authorized forwarding, reactions, bookmarks, pinned items, message search, group mentions, muting, archiving, and in-app notifications.
-- Attachments up to 8 MB each are stored in SQLite with their metadata and membership checked on every access. PDF, CSV, images and audio can be previewed using browser support. Office files are downloadable and open in the user's document app. Microphone recording uses the browser's MediaRecorder and requires a permitted microphone on localhost or HTTPS.
-- Group removal revokes access to current and old messages and files immediately. Re-adding someone restores group history. An account that is deactivated loses its sessions. Already downloaded copies are outside the application's control.
-- Conversation events and audit records include source references and visibility. Future AI permission defaults off, and Phase 1 does not send staff material to the existing agents. The operating model is a single app process with a local SQLite database. For an external rollout, configure HTTPS, backups and file scanning appropriate to the school.
-
-Run `npm test` for the automated staff HTTP and real-time workflow, including a real SQLite close and reopen. See [verification](docs/verification.md) for browser coverage.
-
-## Phase 3 school operations
-
-See [Teacher Workspace, LAN setup, and external agent API](docs/phase-3.md).

@@ -9,8 +9,8 @@ test('attendance updates role-scoped records and evidence and records safe corre
  mutate(d,'teacher',request);mutate(d,'teacher',request);
  assert.equal(d.activity.length,1);
  assert.match(d.signals.find(r=>r.student==='s1')!.evidence,/Absent/);
- assert.equal(view(d,'parent').attendance.find(r=>r.date===date)?.status,'Absent');
- assert.deepEqual([...new Set(view(d,'parent').students.map(p=>p.id))],['s1']);
+ assert.equal(view(d,'parent','s1').attendance.find(r=>r.date===date)?.status,'Absent');
+ assert.deepEqual([...new Set(view(d,'parent','s1').students.map(p=>p.id))],['s1']);
  assert.throws(()=>mutate(d,'teacher',{...request,key:'correct',rows:{...rows,s1:'Present'}}),/reason/);
  mutate(d,'teacher',{...request,key:'correct',rows:{...rows,s1:'Present'},reason:'Late register confirmation'});
  assert.equal(d.activity[0].type,'ATTENDANCE_CORRECTED');
@@ -22,10 +22,10 @@ test('assignment grading updates the linked academic record',()=>{
  const d=seed();
  mutate(d,'teacher',{action:'assignment',group:'8A',due:schoolDate(1),title:'Practice',instructions:'Questions 1–3',subject:'Mathematics'});
  const task=d.assignments.at(-1)!;
- mutate(d,'parent',{action:'submit',id:task.id,student:'s1',text:'Questions completed'});
+ mutate(d,'parent',{action:'submit',id:task.id,student:'s1',text:'Questions completed'},'s1');
  mutate(d,'teacher',{action:'grade',id:task.id,student:'s1',score:0});
  assert.equal(d.marks.at(-1)?.score,0);
- assert.throws(()=>mutate(d,'parent',{action:'submit',id:task.id,student:'s1',text:'Update'}),/Graded work/);
+ assert.throws(()=>mutate(d,'parent',{action:'submit',id:task.id,student:'s1',text:'Update'},'s1'),/Graded work/);
  assert.equal(d.activity[0].type,'ASSIGNMENT_GRADED');
 });
 
