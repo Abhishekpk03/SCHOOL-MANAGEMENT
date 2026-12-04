@@ -1,0 +1,2 @@
+
+.ops-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:9px 0;border-bottom:1px solid #e0e9e7;flex-wrap:wrap}.ops-row:last-child{border-bottom:0}.ops-row p{margin:4px 0;color:#526971;overflow-wrap:anywhere}.ops-row>div{min-width:0}.ops-empty{color:#526971}.ops-view .hub-block form{margin-bottom:8px}.ops-view .hub-box>form{max-width:900px;margin:10px 0}.ops-view h3{margin:10px 0 5px;font-size:16px}.ops-connection{font-size:14px}.home-operation{margin-bottom:12px}
