@@ -1,0 +1,1 @@
+{"name":"schoolos-ai","private":true,"type":"module","scripts":{"start":"node server.ts","test":"node --test workflow.test.ts"},"engines":{"node":">=26"}}
