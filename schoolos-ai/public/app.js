@@ -26,14 +26,15 @@ async function api(path,body){
 }
 async function refresh(){workspace=await api('workspace'+(page==='timetable'&&shownDate?'?date='+encodeURIComponent(shownDate):''));if(role!==workspace.role){role=workspace.role;page='overview';}render();}
 function toast(message){$('#notice').textContent=message;$('#notice').classList.add('visible');clearTimeout(toast.timer);toast.timer=setTimeout(()=>$('#notice').classList.remove('visible'),4200);}
-const modules=[...navs.slice(0,1),['students','people','Students'],['attendance','check','Attendance'],['academics','book','Academics'],['assignments','case','Assignments'],...navs.slice(2,4),navs[1],navs[4],['evidence','book','Evidence center'],['activity','clock','Activity timeline'],['agents','case','Agent activity'],['updates','mail','Notifications'],['settings','people','Settings']];
-const allowed=()=>modules.filter(([id])=>staff()||role==='teacher'&&!['support','evidence','activity','agents'].includes(id)||role==='parent'&&['overview','students','academics','assignments','support','updates','settings'].includes(id));
+const modules=[...navs.slice(0,1),['students','people','Students'],['attendance','check','Attendance'],['academics','book','Academics'],['assignments','case','Assignments'],...navs.slice(2,4),navs[1],navs[4],['evidence','book','Evidence center'],['activity','clock','Activity timeline'],['agents','case','Agent activity'],['updates','mail','Notifications'],['communication','mail','Staff Communication'],['settings','people','Settings']];
+const allowed=()=>modules.filter(([id])=>id==='communication'?role==='teacher'||role==='principal':staff()||role==='teacher'&&!['support','evidence','activity','agents'].includes(id)||role==='parent'&&['overview','students','academics','assignments','support','updates','settings'].includes(id));
 function navigation(){
  $('#sidebar').innerHTML='<a href="#" class="brand" data-page="overview"><span class="brand-icon">'+icon('school',23)+'</span><span>SchoolPulse <b>AI</b><small>School operations</small></span></a><div class="school"><span class="school-icon">A</span><div><strong>Arbor Valley School</strong><small>Bengaluru campus</small></div></div><div class="navlabel">WORKSPACE</div><nav>'+allowed().map(([id,symbol,title])=>'<button data-page="'+id+'" '+(page===id?'aria-current="page"':'')+' class="'+(page===id?'active':'')+'">'+icon(symbol)+title+'</button>').join('')+'</nav><div class="side-foot"><div class="demo"><i></i><div><strong>Demo Data</strong><small>Synthetic records</small></div></div></div>';
  $('#top').innerHTML='<span class="top-label">Workspace <span>/</span> '+esc(modules.find(n=>n[0]===page)?.[2]||'Overview')+'</span><div class="top-right"><div class="search"><input id="search" type="search" placeholder="Search workspace" aria-label="Search workspace"><div id="search-results" hidden></div></div>'+button(icon('mail',17)+' '+workspace.actionCount,'data-page="updates" aria-label="Open updates"','quiet')+'<button class="user-chip" data-page="settings"><span class="avatar">'+esc(workspace.user.split(' ').map(s=>s[0]).join(''))+'</span><span>'+esc(workspace.user)+'<small>'+esc(roles[role])+'</small></span></button></div>';
 }
 function login(){
  role=null;workspace=null;agentData=null;agentRun=null;shownDate=null;student=null;selected=null;chat=[];chatOpen=false;document.body.classList.add('signed-out');
+ $('#main').classList.remove('communication-page');
  $('#sidebar').innerHTML='';$('#top').innerHTML='';$('#assistant').innerHTML='';
  $('#main').innerHTML='<section class="login"><div class="login-art"><div class="brand-icon">'+icon('school',25)+'</div><h1>SchoolPulse AI</h1><p>Arbor Valley School · Bengaluru</p></div><div class="login-form"><div class="eyebrow">DEMO DATA · SYNTHETIC RECORDS</div><h2>Sign in to your workspace</h2><form id="login"><label>Demo account<select name="account">'+Object.entries(roles).map(([id,name])=>'<option value="'+id+'">'+esc(name)+'</option>').join('')+'</select></label><label>Password<input name="password" required type="password" autocomplete="current-password"></label><button class="btn primary">Sign in</button></form><details><summary>Demo passwords</summary><ul><li>Coordinator: Pulse-Coordinator-26</li><li>Principal: Pulse-Principal-26</li><li>Teacher: Pulse-Teacher-26</li><li>Parent: Pulse-Parent-26</li></ul></details></div></section>';
 }
@@ -48,9 +49,9 @@ async function ask(question){
  finally{busy=false;assistant();$('#question')?.focus();}
 }
 function overview(){
- if(!staff())return headline('MY WORKSPACE',role==='teacher'?'Classroom overview':'Family overview',role==='teacher'?'Review your classes, attendance and pending coverage.':'Review your linked child’s records and school updates.')+school().overviewMetrics()+ '<div class="quick-actions">'+(role==='teacher'?button('Mark attendance','data-page="attendance"','primary')+button('My timetable','data-page="timetable"'):button('View student records','data-page="students"','primary')+button('School support updates','data-page="support"'))+'</div>';
+ if(!staff())return headline('MY WORKSPACE',role==='teacher'?'Classroom overview':'Family overview',role==='teacher'?'Review your classes, attendance and pending coverage.':'Review your linked child’s records and school updates.')+school().overviewMetrics()+ '<div class="quick-actions">'+(role==='teacher'?button('Mark attendance','data-page="attendance"','primary')+button('My timetable','data-page="timetable"')+button('Staff Communication','data-page="communication"'):button('View student records','data-page="students"','primary')+button('School support updates','data-page="support"'))+'</div>';
  const item=someCase();
- return headline(new Date(workspace.date+'T12:00:00').toLocaleDateString('en-IN',{weekday:'long',day:'numeric',month:'long'}).toUpperCase(),'Operations overview','Review coverage, staffing and student follow-ups for the next school day.')+
+ return (role==='principal'?'<div class="staff-entry">'+button('Staff Communication','data-page="communication"')+'</div>':'')+headline(new Date(workspace.date+'T12:00:00').toLocaleDateString('en-IN',{weekday:'long',day:'numeric',month:'long'}).toUpperCase(),'Operations overview','Review coverage, staffing and student follow-ups for the next school day.')+
  '<section class="hero"><div class="hero-copy"><div class="hero-label"><i></i> COVERAGE BRIEF</div><h2>Keep classes on track.</h2><p>Review school records and approve coverage or support plans in one workspace.</p>'+
  button(item&&!item.closed?'Open coverage case':icon('plus',16)+' Start coverage case',item&&!item.closed?'data-page="cases"':'data-new','light')+'</div></section>'+
  school().overviewMetrics()+
@@ -126,9 +127,16 @@ async function refreshAgents(){
 setInterval(refreshAgents,1700);
 function render(){
  document.body.classList.remove('signed-out');
- navigation();
- const pages=school();
  if(!allowed().some(n=>n[0]===page))page='overview';
+ navigation();
+ const main=$('#main');
+ main.classList.toggle('communication-page',page==='communication');
+ if(page==='communication'){
+  if(!main.querySelector('iframe'))main.innerHTML='<iframe title="Staff Communication" src="/staff/panel" allow="microphone"></iframe>';
+  $('#assistant').innerHTML='';
+  return;
+ }
+ const pages=school();
  $('#main').innerHTML=page==='agents'?agentPage(agentData,agentRun,esc,pill,headline):page==='overview'?overview():page==='cases'?casePage():page==='support'?support():page==='students'?pages.students(student):['attendance','academics','assignments','evidence','activity','updates'].includes(page)?pages[page]():page==='settings'?headline('ACCOUNT','Settings','Manage your current demo session.')+'<section class="panel panel-pad"><h2>'+esc(workspace.user)+'</h2><p>'+esc(roles[role])+'</p><p>Arbor Valley School · Asia/Kolkata</p>'+button('Sign out','data-logout','primary')+'</section>':tablePage(page);
  assistant();
  if(page==='agents')void refreshAgents();

@@ -1,6 +1,6 @@
 # SchoolPulse AI
 
-SchoolPulse AI is the in-place redesign of the SchoolOS AI demo for the Agentic AI track. It retains the Node.js, TypeScript and SQLite stack. The app is local-only and uses synthetic school records.
+SchoolPulse AI is the in-place redesign of the SchoolOS AI demo for the Agentic AI track. It retains the Node.js, TypeScript and SQLite stack. Real mode is the default and starts with empty operational datasets. See the [Phase 2 Data Hub guide](docs/data-hub.md).
 
 ## Start and test
 
@@ -13,7 +13,7 @@ npm start
 npm test
 ```
 
-Open [SchoolPulse AI](http://127.0.0.1:4317). Expand **Demo passwords** on the sign-in screen. Demo accounts include Coordinator, Principal, Teacher (Rohan Shah) and Parent (linked to Ishaan Kulkarni). Sign out from Settings to change accounts. The server derives the role from a signed-in session and scopes access on every request.
+Open [SchoolPulse AI](http://127.0.0.1:4317). In explicit demo mode, expand **Demo passwords** on the sign-in screen. Demo accounts include Coordinator, Principal, Teacher (Rohan Shah) and Parent (linked to Ishaan Kulkarni). Sign out from Settings to change accounts. The server derives the role from a signed-in session and scopes access on every request.
 
 ## Data and configuration
 
@@ -27,7 +27,7 @@ $env:PORT = '4322'
 npm start
 ```
 
-Optional server environment variables are `SCHOOLOS_MODEL_URL` (a compatible chat-completions URL), `SCHOOLOS_MODEL_KEY` and `SCHOOLOS_MODEL`. With a provider configured, the assistant can classify a question into an allowed read-only intent. Replies are still constructed from authorized application records. The provider gets the question and intent labels only. Keep keys server-side and use synthetic data. Without a provider, the assistant labels its rules-based responses. Set `DEMO_MODE=false` only after implementing a real repository and identity provider. The demo currently stops on that setting to avoid mixing data.
+Optional server environment variables are `SCHOOLOS_MODEL_URL` (a compatible chat-completions URL), `SCHOOLOS_MODEL_KEY` and `SCHOOLOS_MODEL`. With a provider configured, the assistant can classify a question into an allowed read-only intent. Replies are still constructed from authorized application records. The provider gets the question and intent labels only. Keep keys server-side and use synthetic data. Without a provider, the assistant labels its rules-based responses. Use DEMO_MODE=true with a separate database to run the original operations demo. It is disabled in real mode.
 
 ## Judge demo
 
@@ -83,3 +83,33 @@ SQLite adds `agent_runs` for unique event IDs, checkpoints, tool and agent logs,
 **Demo:** Start a coverage case and open Agent Activity. Follow the approval back to Coverage Cases, approve the plan and decline the 8A assignment. Return to Agent Activity to show the replan and pending new version. Approve a student support case to try the additional demo communication review.
 
 Provider references: [Gemini structured output](https://ai.google.dev/gemini-api/docs/structured-output) and [LangGraph workflow documentation](https://docs.langchain.com/oss/javascript/langgraph/thinking-in-langgraph).
+
+
+## Phase 1 — Internal staff communication
+
+Open the [school dashboard](http://127.0.0.1:4317/), sign in as **Teacher** or **Principal**, and choose **Staff Communication**. The standalone staff entry remains available for invitations and account onboarding only as an alternate entry point. This workspace uses individual Principal and Teacher accounts. Existing demo role sign-ins stay separate and cannot authenticate to communication APIs, files or real-time streams.
+
+### Initial principal setup
+
+Start the server with a private, random value in the process environment variable `STAFF_SETUP_KEY`. For the local session started during implementation, the generated one-time key is in `data/staff-setup-key.txt`. Open **Set up your school**, enter that key, choose the principal email and password, and list the school's actual departments separated by commas. The setup endpoint rejects further setup once a school exists. Keep the setup key private.
+
+From **Invite staff**, generate a link for the teacher's email and optionally assign a department. The link lasts 48 hours and is single-use. Share it privately. Alternatively use a joining code and approve the request from **Staff accounts**. Rotating the code invalidates the previous one. Use Staff accounts to change department, approve or deactivate a teacher, and grant custom group creation.
+
+### Connecting different devices
+
+The default listener is loopback only. For real staff devices, put an HTTPS reverse proxy in front of the server, forward the `/staff` pages and APIs only, and set `STAFF_PUBLIC_ORIGIN` to the public HTTPS origin with no trailing slash. Leave `BIND_HOST` at its default when the proxy is on the same host. Disable buffering for `/staff/api/stream` and permit requests up to 12 MB. Invite links use the configured origin and cookies use the Secure attribute. The broader demonstration site has separate demo credentials and should remain local. A public HTTPS deployment has not been configured here.
+
+### Messaging and retention
+
+- Conversations support direct messages, custom groups, department groups created from setup, and principal-only school and departmental announcement channels. The default committees begin with the principal and can be populated from the directory.
+- Authenticated server-sent events notify members of changes. Reconnecting clients fetch current history and unread totals from SQLite. Delivery is recorded when a recipient's client fetches a message, and read is recorded when the conversation is visible. Group receipts show recipient counts.
+- The workspace supports replies, edits, soft deletion with audit history, authorized forwarding, reactions, bookmarks, pinned items, message search, group mentions, muting, archiving, and in-app notifications.
+- Attachments up to 8 MB each are stored in SQLite with their metadata and membership checked on every access. PDF, CSV, images and audio can be previewed using browser support. Office files are downloadable and open in the user's document app. Microphone recording uses the browser's MediaRecorder and requires a permitted microphone on localhost or HTTPS.
+- Group removal revokes access to current and old messages and files immediately. Re-adding someone restores group history. An account that is deactivated loses its sessions. Already downloaded copies are outside the application's control.
+- Conversation events and audit records include source references and visibility. Future AI permission defaults off, and Phase 1 does not send staff material to the existing agents. The operating model is a single app process with a local SQLite database. For an external rollout, configure HTTPS, backups and file scanning appropriate to the school.
+
+Run `npm test` for the automated staff HTTP and real-time workflow, including a real SQLite close and reopen. See [verification](docs/verification.md) for browser coverage.
+
+## Phase 3 school operations
+
+See [Teacher Workspace, LAN setup, and external agent API](docs/phase-3.md).

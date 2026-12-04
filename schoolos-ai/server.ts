@@ -1,3 +1,6 @@
+import {createOperations} from './operations.ts';
+import {createHub} from './hub.ts';
+import {createStaffPlatform} from './staff.ts';
 import {createServer, type IncomingMessage} from 'node:http';
 import {readFile,mkdir} from 'node:fs/promises';
 import {DatabaseSync} from 'node:sqlite';
@@ -8,7 +11,7 @@ import {randomBytes,timingSafeEqual} from 'node:crypto';
 import {GeminiReasoner} from './agents-model.ts';
 import {createAgentRuntime} from './agents-runtime.ts';
 const roles=Object.keys(users) as Role[];
-if(process.env.DEMO_MODE==='false')throw Error('Configure a real school repository and identity provider before disabling demo mode.');
+const demo=process.env.DEMO_MODE==='true';
 const sessions=new Map<string,{role:Role;expires:number}>();
 const port=Number(process.env.PORT??4317);
 const origin='http://127.0.0.1:'+port;
@@ -18,9 +21,8 @@ const db=new DatabaseSync(process.env.SCHOOLOS_DB ?? 'data/schoolos.db');
 db.exec('PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS workspace(id INTEGER PRIMARY KEY, data TEXT NOT NULL)');
 const load=db.prepare('SELECT data FROM workspace WHERE id=1');
 const save=db.prepare('INSERT INTO workspace VALUES (1,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data');
-const initial:State={cases:[],support:[],school:seed()};
-refreshSignals(initial.school!,['s1','s2']);
-if(!load.get()) save.run(JSON.stringify(initial));
+const initial:State={cases:[],support:[],...(demo?{school:seed()}:{})};
+if(demo){refreshSignals(initial.school!,['s1','s2']);if(!load.get())save.run(JSON.stringify(initial));}
 function write<T>(role:Role, fn:(state:State)=>T){
  db.exec('BEGIN IMMEDIATE');
  try {const current:State=JSON.parse(String(load.get()!.data));current.school??=structuredClone(initial.school!); const before=current.school.activity[0]?.id;const result=fn(current);
@@ -31,7 +33,18 @@ function write<T>(role:Role, fn:(state:State)=>T){
 const snapshot=():State=>{const state:State=JSON.parse(String(load.get()!.data));state.school??=structuredClone(initial.school!);return state;};
 const model=process.env.GEMINI_API_KEY?new GeminiReasoner(process.env.GEMINI_API_KEY,process.env.GEMINI_MODEL):undefined;
 const runtime=createAgentRuntime(db,snapshot,model);
-setInterval(()=>{void runtime.step().catch(()=>console.error('Agent queue temporarily unavailable.'));},850).unref();
+const staffOrigin=process.env.STAFF_PUBLIC_ORIGIN;
+if(staffOrigin&&(!staffOrigin.startsWith('https://')||new URL(staffOrigin).origin!==staffOrigin))throw Error('STAFF_PUBLIC_ORIGIN must be an HTTPS origin with no path.');
+const lanOrigins=(process.env.STAFF_LAN_ORIGINS??'').split(',').map(value=>value.trim()).filter(Boolean);
+const isPrivateIPv4=(ip:string)=>{const [a,b]=ip.replace(/^::ffff:/,'').split('.').map(Number);return a===10||a===172&&b>=16&&b<=31||a===192&&b===168||a===127||ip==='::1';};
+if(lanOrigins.some(value=>{const url=new URL(value);return url.origin!==value||url.protocol!=='http:'||!isPrivateIPv4(url.hostname);}))throw Error('STAFF_LAN_ORIGINS must contain explicit private HTTP origins without paths.');
+if(process.env.BIND_HOST&&process.env.BIND_HOST!=='127.0.0.1'&&!staffOrigin&&!lanOrigins.length&&process.env.STAFF_LOOPBACK_TEST!=='1')throw Error('Configure STAFF_PUBLIC_ORIGIN or private STAFF_LAN_ORIGINS before exposing the server.');
+const staffPlatform=createStaffPlatform(db,{setupKey:process.env.STAFF_SETUP_KEY,publicOrigin:staffOrigin,allowLoopbackAliases:process.env.STAFF_LOOPBACK_TEST==='1',lanOrigins});
+const hub=createHub(db,staffPlatform,{hosts:(process.env.HUB_SOURCE_HOSTS??'').split(',').map(host=>host.trim().toLowerCase()).filter(Boolean)});
+const operations=createOperations(db,staffPlatform,{school:process.env.SCHOOL_AGENT_SCHOOL_ID,token:process.env.SCHOOL_AGENT_TOKEN,maxPeriods:Number(process.env.SCHOOL_MAX_PERIODS)||8});
+setInterval(()=>{try{operations.tick();}catch{console.error('School operation retry scheduled.');}},3500).unref();
+setInterval(()=>{void hub.step().catch(()=>console.error('Data Hub worker temporarily unavailable.'));},1200).unref();
+if(demo)setInterval(()=>{void runtime.step().catch(()=>console.error('Agent queue temporarily unavailable.'));},850).unref();
 async function body(req:IncomingMessage){
  let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>16000)throw Error('Request is too large.');}return JSON.parse(raw||'{}');
 }
@@ -60,13 +73,24 @@ async function routeAssistant(question:string){
  return Object.hasOwn(guidedIntents,key)?guidedIntents[key as keyof typeof guidedIntents]:null;
  }catch{return null;}
 }
-const staticFiles:Record<string,[string,string]>={'/':['index.html','text/html'],'/app.js':['app.js','text/javascript'],'/school.js':['school.js','text/javascript'],'/agents.js':['agents.js','text/javascript'],'/style.css':['style.css','text/css'],'/campus.svg':['campus.svg','image/svg+xml']};
+const staticFiles:Record<string,[string,string]>={'/student/':['student.html','text/html'],'/student/ui.js':['student.js','text/javascript'],'/staff/operations.js':['operations.js','text/javascript'],'/staff/operations.css':['operations.css','text/css'],'/staff/panel':['staff.html','text/html'],'/staff':['staff.html','text/html'],'/staff/':['staff.html','text/html'],'/staff/ui.js':['staff.js','text/javascript'],'/staff/hub.js':['hub.js','text/javascript'],'/staff/hub.css':['hub.css','text/css'],'/staff/ui.css':['staff.css','text/css'],'/':['index.html','text/html'],'/app.js':['app.js','text/javascript'],'/school.js':['school.js','text/javascript'],'/agents.js':['agents.js','text/javascript'],'/style.css':['style.css','text/css'],'/campus.svg':['campus.svg','image/svg+xml']};
 createServer(async(req,res)=>{
  const send=(status:number,data:unknown)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(data));};
  try{
  const url=new URL(req.url??'/','http://localhost');
- if(staticFiles[url.pathname] && req.method==='GET'){const [file,type]=staticFiles[url.pathname];res.writeHead(200,{'Content-Type':type,'X-Content-Type-Options':'nosniff'});res.end(await readFile('public/'+file));return;}
- if(!url.pathname.startsWith('/api/')) return send(404,{error:'Page unavailable.'});
+ if(lanOrigins.length&&!staffOrigin&&!isPrivateIPv4(req.socket.remoteAddress??''))return send(403,{error:'Private network access only.'});
+ if(url.pathname.startsWith('/agent/v1/')&&!staffOrigin&&!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress??''))return send(403,{error:'Use HTTPS for non-local agent connections.'});
+ if(url.pathname.startsWith('/staff/api/ops/')||url.pathname.startsWith('/agent/v1/')||url.pathname.startsWith('/student/api/')){await operations.handle(req,res,url);return;}
+ if(url.pathname.startsWith('/staff/api/hub/')){await hub.handle(req,res,url);return;}
+ if(url.pathname.startsWith('/staff/api/')&&await staffPlatform.handle(req,res,url))return;
+ if(!demo&&url.pathname==='/'){res.writeHead(302,{Location:'/staff/','Cache-Control':'no-store'});res.end();return;}
+ if(demo&&url.pathname==='/staff/panel'){
+ const dashboardToken=req.headers.cookie?.match(/(?:^|; )schoolpulse=([a-f0-9]{64})(?:;|$)/)?.[1];
+ const dashboard=dashboardToken?sessions.get(dashboardToken):undefined;
+ if(!dashboard||dashboard.expires<Date.now()||(dashboard.role!=='principal'&&dashboard.role!=='teacher'))return send(403,{error:'Staff Communication is available in the Teacher and Principal dashboards.'});
+ }
+ if(staticFiles[url.pathname] && req.method==='GET'){const [file,type]=staticFiles[url.pathname];res.writeHead(200,{'Content-Type':type,'X-Content-Type-Options':'nosniff',...((url.pathname.startsWith('/staff')||url.pathname.startsWith('/student'))?{'Referrer-Policy':'no-referrer','Cache-Control':'no-store','Content-Security-Policy':"default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors "+(url.pathname==="/staff/panel"?"'self'":"'none'")+"; img-src 'self' data:; media-src 'self' blob:"}:{})});res.end(await readFile('public/'+file));return;}
+ if(!demo||!url.pathname.startsWith('/api/')) return send(404,{error:'Page unavailable.'});
  const token=req.headers.cookie?.match(/(?:^|; )schoolpulse=([a-f0-9]{64})(?:;|$)/)?.[1];
  const session=token?sessions.get(token):undefined;
  if(req.method==='POST'&&req.headers.origin&&req.headers.origin!==origin&&req.headers.origin!=='http://localhost:'+port)return send(403,{error:'This request must come from the SchoolPulse workspace.'});
@@ -207,4 +231,4 @@ createServer(async(req,res)=>{
  }
  return send(200,staff?updated:{ok:true});
  }catch(error){return send(409,{error:error instanceof Error?error.message:'The request could not be completed.'});}
-}).listen(port,'127.0.0.1',()=>console.log('SchoolPulse AI local demo: '+origin));
+}).listen(port,process.env.BIND_HOST??'127.0.0.1',()=>console.log('SchoolOS AI workspace: '+origin));
