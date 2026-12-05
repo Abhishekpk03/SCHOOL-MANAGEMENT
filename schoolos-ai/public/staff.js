@@ -2,8 +2,8 @@ import {mountOperations} from '/staff/operations.js';
 import {mountHub} from '/staff/hub.js';
 import {mountInstitutionalWorkspace} from '/staff/principal-hod.js';
 const embedded=location.pathname==='/staff/panel';
-const entryRole=new URLSearchParams(location.search).get('role');
-const teacherEntry=entryRole==='teacher';
+const rawRole=new URLSearchParams(location.search).get('role');
+const entryRole=(rawRole==='principal'||rawRole==='hod'||rawRole==='teacher')?rawRole:null;
 if(embedded)document.body.classList.add('embedded');
 
 const $=s=>document.querySelector(s);
@@ -20,18 +20,18 @@ const api=async(path,data)=>{
  const body=await res.json();
  if(!res.ok){const error=Error(body.error);error.status=res.status;throw error;}return body;
 };
-let model=null, active=null, details=null, events=null, mode='login', invite=new URLSearchParams(location.hash.slice(1)).get('invite')||'', setup=false;
+let model=null, active=null, details=null, events=null, mode='login', invite=new URLSearchParams(location.hash.slice(1)).get('invite')||'', setup=false, demoMode=false, demoAccounts=[], currentActor=null;
 let replyTo=null, editing=null, uploads=[], draft='', messages=[], before=null, hasMore=false, query='', bookmarks=false, directory='', showArchive=false;
 let cycle=false, again=false, lastTyping=0, dismissedTyping=0, recording=null, nonce=null, writeBusy=false, mounted=false;
 let messageDelay, noticeDelay, closeHub=null,closeOps=null;
 function showOps(section='dashboard',attachment=''){if(closeOps)return;if(closeHub){closeHub();closeHub=null;}mounted=false;events?.close();events=null;document.body.classList.remove('room-open');$('#app').innerHTML='<div id="ops" class="hub"></div>';closeOps=mountOperations($('#ops'),notice,section,attachment);}
-async function showInstitutional(){if(closeOps){closeOps();closeOps=null;}if(closeHub){closeHub();closeHub=null;}mounted=false;events?.close();events=null;document.body.classList.remove('room-open');$('#app').innerHTML='<div id="inst-ws"></div>';await mountInstitutionalWorkspace($('#inst-ws'),{onSwitchToTeacher:()=>showOps(),onOpenStaffChat:()=>connect(),onOpenHub:()=>showHub(),onOpenOperations:section=>showOps(section),onOpenHome:()=>showHome()});}
+async function showInstitutional(initialMode){if(closeOps){closeOps();closeOps=null;}if(closeHub){closeHub();closeHub=null;}mounted=false;events?.close();events=null;document.body.classList.remove('room-open');$('#app').innerHTML='<div id="inst-ws"></div>';await mountInstitutionalWorkspace($('#inst-ws'),{initialMode,onSwitchToTeacher:()=>showOps(),onOpenStaffChat:()=>connect(),onOpenHub:()=>showHub(),onOpenOperations:section=>showOps(section),onOpenHome:()=>showHome(),onSignOut:async()=>{await api('logout',{});model=null;currentActor=null;clearRoom();mode='login';loginScreen();}});}
 function showHub(section='intake'){
  if(closeHub)return;mounted=false;events?.close();events=null;document.body.classList.remove('room-open');
  $('#app').innerHTML='<div id="hub" class="hub"></div>';
  closeHub=mountHub($('#hub'),notice,section);
 }
-async function showHome(openTeacher=false){
+async function showHome(openTarget=false){
  if(closeHub){closeHub();closeHub=null;}
  if(closeOps){closeOps();closeOps=null;}
  mounted=false;events?.close();events=null;document.body.classList.remove('room-open');
@@ -40,9 +40,14 @@ async function showHome(openTeacher=false){
   const workspace=await api('workspace');
   model=workspace;const principal=model.actor.role==='principal';
   const [hub,institution]=await Promise.all([api('hub/workspace'),api('inst/context')]);
-  const institutionalAccess=principal||institution.hodDepartments?.length;
-  if(openTeacher&&teacherEntry&&!institutionalAccess){showOps();return;}
-  if(openTeacher&&institutionalAccess){await showInstitutional();return;}
+  const isHod=Boolean(institution.hodDepartments?.length);
+  const institutionalAccess=principal||isHod;
+  currentActor={id:model.actor.id,name:model.actor.name,role:model.actor.role,effectiveRole:principal?'principal':isHod?'hod':'teacher',email:model.actor.email,isHod};
+  if(openTarget){
+   if(principal){await showInstitutional('principal');return;}
+   if(isHod){await showInstitutional('hod');return;}
+   showOps();return;
+  }
   const imported=Object.values(hub.counts).reduce((total,item)=>total+(item?.count||0),0);
   const references=hub.references.reduce((total,item)=>total+item.count,0);
   const nudge=principal&&!imported?'<div class="home-communication home-operation"><div><h2>No approved school records yet</h2><p>'+(hub.files.length?'Review and approve the uploads in Intake to populate your school’s datasets.':'Upload an authorized roster, marks sheet, attendance register or timetable to populate your school’s datasets.')+'</p></div>'+button(hub.files.length?'Review uploads':'Upload school records','data-open-hub="intake"','primary')+'</div>':'';
@@ -67,20 +72,38 @@ if(location.search.includes('recover')&&recoveryCode)history.replaceState(null,'
 function loginScreen(){
  mounted=false;events?.close();events=null;
  const joining=mode==='join', initial=mode==='setup', recovering=mode==='recover';
- const teacherLogin=teacherEntry&&mode==='login';
- $('#app').innerHTML='<main class="gate"><section class="gate-brand"><div class="brand-mark">S</div><div><strong>ClassWeave</strong><small>'+ (teacherLogin?'Teacher workspace':'Staff workspace') +'</small></div><h1>'+(teacherLogin?'Ready for your school day?':'Keep your school connected.')+'</h1><p>'+(teacherLogin?'Find your classes, schedule, and teaching tasks in one place.':'Private conversations, staff groups and official announcements in one place.')+'</p></section><section class="gate-form">'+(embedded?'':'<a class="back" href="/">Choose another workspace</a>')+'<h2>'+(recovering?'Reset principal password':initial?'Set up your school':joining?'Join your school':teacherLogin?'Teacher sign-in':entryRole==='principal'?'Principal or HOD sign-in':'Staff sign-in')+'</h2><p>'+(recovering?'Enter the one-time recovery code and choose a new password.':initial?'Create the principal account and set up your school departments.':joining?'Use your principal’s invitation or school joining code.':teacherLogin?'Use the school email registered by your principal.':'Sign in with your individual teacher or principal account.')+'</p><form id="login-form">'+
+ const roleMeta={
+  principal:{space:'Principal workspace',headline:'Lead your institution with clarity.',sub:'Approvals, school-wide analytics, staff delegation, and AI oversight.',title:'Principal Sign-In',desc:'Sign in with your principal school email and password.'},
+  hod:{space:'HOD workspace',headline:'Coordinate your department.',sub:'Department teachers, academic progress, workload balance, and escalations.',title:'Head of Department (HOD) Sign-In',desc:'Sign in with your HOD school email and password.'},
+  teacher:{space:'Teacher workspace',headline:'Ready for your school day?',sub:'Find your classes, attendance, assignments, leave, and timetable in one place.',title:'Teacher Sign-In',desc:'Sign in with your teacher school email and password.'}
+ };
+ const meta=roleMeta[entryRole]||{space:'Staff workspace',headline:'Keep your school connected.',sub:'Private conversations, staff groups and official announcements in one place.',title:'Staff Sign-In',desc:'Sign in with your individual teacher, HOD, or principal account.'};
+ const matchingDemo=demoMode&&mode==='login'?demoAccounts.filter(a=>!entryRole||a.role===entryRole):[];
+ const demoCards=matchingDemo.length?'<div class="demo-box" aria-label="Demo credentials"><div class="demo-box-head"><strong>Demo Credentials</strong><span>Synthetic demo environment</span></div>'+
+  matchingDemo.map((acc,idx)=>'<div class="demo-account" data-demo-index="'+idx+'">'+
+   '<div class="demo-account-title"><strong>'+safe(acc.label)+'</strong>'+(acc.secondary?'<small>'+safe(acc.secondary)+'</small>':'')+'</div>'+
+   '<div class="demo-cred-row"><span>School Email</span><code>'+safe(acc.email)+'</code>'+button('Copy email','data-copy-text="'+safe(acc.email)+'"','mini quiet')+'</div>'+
+   '<div class="demo-cred-row"><span>Password</span><code>'+safe(acc.password)+'</code>'+button('Copy password','data-copy-text="'+safe(acc.password)+'"','mini quiet')+'</div>'+
+   '<div class="demo-cred-actions">'+button('Use Demo Credentials','data-use-demo="'+idx+'"','secondary')+button('Demo Login','data-demo-login="'+idx+'"','primary')+'</div>'+
+  '</div>').join('')+'</div>':'';
+ const switchBanner=currentActor&&mode==='login'?'<div class="switch-banner" role="status"><p>Signed in as <strong>'+safe(currentActor.name)+'</strong> ('+safe(currentActor.effectiveRole)+'). Sign in below to switch accounts or continue to your active workspace.</p><div class="switch-actions">'+button('Open '+safe(currentActor.effectiveRole)+' workspace','data-switch-continue','secondary')+button('Sign out','data-switch-signout','quiet')+'</div></div>':'';
+ const secondaryLinks=(mode==='login'&&entryRole!=='teacher'?button('Reset principal password','data-mode="recover"','quiet'):'')+(mode!=='login'?button('Back to sign-in','data-mode="login"','quiet'):'')+(mode!=='join'?button('Join a school','data-mode="join"','quiet'):'')+(setup&&mode!=='setup'?button('Set up a school','data-mode="setup"','quiet'):'');
+ const linksHtml=demoMode&&mode==='login'?(secondaryLinks?'<details class="gate-advanced"><summary>Advanced setup &amp; recovery</summary><div class="gate-links">'+secondaryLinks+'</div></details>':''):'<div class="gate-links">'+secondaryLinks+'</div>';
+ $('#app').innerHTML='<main class="gate"><section class="gate-brand"><div class="brand-mark">C</div><div><strong>ClassWeave</strong><small>'+safe(meta.space)+'</small></div><h1>'+safe(meta.headline)+'</h1><p>'+safe(meta.sub)+'</p></section><section class="gate-form">'+(embedded?'':'<a class="back" href="/">← Choose another workspace</a>')+'<h2>'+(recovering?'Reset principal password':initial?'Set up your school':joining?'Join your school':safe(meta.title))+'</h2><p>'+(recovering?'Enter the one-time recovery code and choose a new password.':initial?'Create the principal account and set up your school departments.':joining?'Use your principal’s invitation or school joining code.':safe(meta.desc))+'</p>'+switchBanner+demoCards+'<form id="login-form">'+
  (initial?input('key','Setup key','password','required')+input('school','School name','text','required maxlength="120"')+input('departments','Departments, separated by commas'):'')+
  (initial||joining?input('name','Full name','text','required maxlength="80"'):'')+input('email','School email','email','required autocomplete="username"'+(recovering?' value="'+safe(recoveryEmail)+'"':''))+input('password',recovering?'New password':'Password','password','required '+(initial||joining?'minlength="12" ':'')+'maxlength="128" autocomplete="'+(recovering||initial||joining?'new-password':'current-password')+'"')+
- (recovering?input('code','Recovery code','password','required autocomplete="off" value="'+safe(recoveryCode)+'"'): '')+(joining&&!invite?input('code','School joining code','text','required'):'')+(mode==='login'?button('Show password','data-toggle-password aria-pressed="false"','quiet'):'')+'<p id="login-error" class="gate-error" role="alert" hidden></p><div id="school-selection"></div><button class="btn primary">'+(recovering?'Reset password':initial?'Create workspace':joining?'Join school':'Sign in')+'</button></form><div class="gate-links">'+
- (mode==='login'&&!teacherLogin?button('Reset principal password','data-mode="recover"','quiet'):'')+(mode!=='login'?button('Back to sign-in','data-mode="login"','quiet'):'')+(mode!=='join'?button('Join a school','data-mode="join"','quiet'):'')+(setup&&mode!=='setup'?button('Set up a school','data-mode="setup"','quiet'):'')+'</div></section></main>';
+ (recovering?input('code','Recovery code','password','required autocomplete="off" value="'+safe(recoveryCode)+'"'): '')+(joining&&!invite?input('code','School joining code','text','required'):'')+(mode==='login'?button('Show password','data-toggle-password aria-pressed="false"','quiet'):'')+'<p id="login-error" class="gate-error" role="alert" hidden></p><div id="school-selection"></div><button class="btn primary">'+(recovering?'Reset password':initial?'Create workspace':joining?'Join school':'Sign in')+'</button></form>'+linksHtml+'</section></main>';
 }
 async function start(){
  try{
- const response=await api('status');setup=response.setupAvailable;
+ const response=await api('status');setup=response.setupAvailable;demoMode=Boolean(response.demoMode);demoAccounts=response.demoAccounts||[];currentActor=response.actor||null;
  if(new URLSearchParams(location.search).has('recover')){mode='recover';loginScreen();}
  else if(invite){mode='join';loginScreen();}
- else if(response.authenticated)await showHome(true);
- else{mode=setup&&!teacherEntry?'setup':'login';loginScreen();}
+ else if(response.authenticated){
+  if(entryRole&&currentActor&&entryRole!==currentActor.effectiveRole){mode='login';loginScreen();}
+  else await showHome(true);
+ }
+ else{mode=(setup&&!demoMode&&!entryRole)?'setup':'login';loginScreen();}
  }catch(error){$('#app').textContent=error.message;}
 }
 function shell(){
@@ -308,7 +331,7 @@ document.addEventListener('submit',async event=>{
  try{
   if(node.id==='login-form'){
    if(mode==='recover'){await api('recover',data);recoveryCode='';recoveryEmail='';history.replaceState(null,'','/staff/');mode='login';loginScreen();notice('Password updated. Sign in with your new password.');return;}
-   const result=await api(mode==='setup'?'setup':mode==='join'?'join':'login',{...data,invitation:invite});
+   const result=await api(mode==='setup'?'setup':mode==='join'?'join':'login',{...data,invitation:invite,...(mode==='login'&&entryRole?{intendedRole:entryRole}:{})});
    if(result.schools){$('#school-selection').innerHTML=select('school','Choose a school',opts(result.schools));return;}
    if(mode==='join'){
     invite='';history.replaceState(null,'','/staff/');
@@ -359,7 +382,41 @@ document.addEventListener('click',async event=>{
  try{
   if('openHub'in d){showHub(d.openHub||'intake');return;}
   if('workspaceHome'in d||'hubHome'in d){await showHome();return;}
-  if('homeSignout'in d){await api('logout',{});closeOps?.();closeOps=null;model=null;clearRoom();mode='login';loginScreen();return;}
+  if('homeSignout'in d){await api('logout',{});closeOps?.();closeOps=null;model=null;currentActor=null;clearRoom();mode='login';loginScreen();return;}
+  if('switchContinue'in d){await showHome(true);return;}
+  if('switchSignout'in d){await api('logout',{});currentActor=null;model=null;loginScreen();notice('Signed out.');return;}
+  if(d.copyText!==undefined){
+   try{await navigator.clipboard.writeText(d.copyText);notice('Copied to clipboard.');}
+   catch{notice('Copy failed — select and copy manually.');}
+   return;
+  }
+  if(d.useDemo!==undefined){
+   const matching=demoAccounts.filter(a=>!entryRole||a.role===entryRole);
+   const acc=matching[Number(d.useDemo)];
+   const formNode=$('#login-form');
+   if(acc&&formNode){
+    formNode.elements.email.value=acc.email;
+    formNode.elements.password.value=acc.password;
+    const err=$('#login-error');if(err)err.hidden=true;
+    notice('Demo credentials filled for '+acc.label+'.');
+   }
+   return;
+  }
+  if(d.demoLogin!==undefined){
+   const matching=demoAccounts.filter(a=>!entryRole||a.role===entryRole);
+   const acc=matching[Number(d.demoLogin)];
+   if(acc){
+    try{
+     await api('login',{email:acc.email,password:acc.password,...(entryRole?{intendedRole:entryRole}:{})});
+     await showHome(true);
+    }catch(err){
+     const alert=$('#login-error');
+     if(alert){alert.hidden=false;alert.textContent=err.message;}
+     else fail(err);
+    }
+   }
+   return;
+  }
   if('openOps'in d){showOps(d.openOps==='workflows'?'workflows':'dashboard');return;}
   if('openInstitutional'in d){await showInstitutional();return;}
   if('togglePassword'in d){
@@ -386,7 +443,7 @@ document.addEventListener('click',async event=>{
   if('mobileBack'in d){clearRoom();header();compose();info();renderMessages();side();return;}
   if('details'in d){document.body.classList.toggle('show-info');header();return;}
   if('archive'in d){showArchive=!showArchive;$('#dialog').close();side();return;}
-  if('logout'in d){await api('logout',{});$('#dialog').close();model=null;clearRoom();mode='login';loginScreen();return;}
+  if('logout'in d){await api('logout',{});$('#dialog').close();model=null;currentActor=null;clearRoom();mode='login';loginScreen();return;}
   if('code'in d){const result=await api('join-code',{});$('#invite-result').innerHTML='<label>New joining code<input readonly value="'+safe(result.code)+'"></label>';return;}
   if('bookmarks'in d){bookmarks=!bookmarks;before=null;query='';messages=[];$('#message-list').dataset.room='';header();await synchronize();return;}
   if('older'in d&&messages.length){

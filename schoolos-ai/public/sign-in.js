@@ -10,8 +10,10 @@ export function renderSignIn(root, { api, icon, parentDemo, parentEntry = false,
         <p>${parentEntry ? 'Parent workspace' : 'Arbor Valley School · Bengaluru'}</p>
       </div>
       <div class="login-form">
+        ${parentEntry ? '<a class="back" href="/">← Choose another workspace</a>' : ''}
         ${parentDemo && !parentEntry ? '<div class="eyebrow">DEMO DATA · SYNTHETIC RECORDS</div>' : ''}
-        <h2>${parentEntry ? 'Parent sign-in' : 'Sign in to your workspace'}</h2>
+        <h2>${parentEntry ? 'Parent Sign-In' : 'Sign in to your workspace'}</h2>
+        <div id="parent-email-auth"></div>
         <form id="login">
           <label ${parentEntry ? 'hidden' : ''}>Account type
             <select name="account" id="login-account">
@@ -291,4 +293,90 @@ export function renderSignIn(root, { api, icon, parentDemo, parentEntry = false,
     // Leave the default account selected when browser storage is blocked.
   }
   changeRole();
+
+  const emailMount = root.querySelector('#parent-email-auth');
+  if (parentEntry && parentDemo && emailMount) {
+    void api('parent-demo-credentials').then(({ accounts: creds }) => {
+      if (!Array.isArray(creds) || !creds.length) return;
+      const doc = root.ownerDocument;
+      emailMount.innerHTML = `
+        <div class="demo-box" style="margin:.75rem 0 1rem;padding:.9rem;border:1px solid #c5d4c2;border-radius:.8rem;background:#f4f7f2">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:.6rem;font-size:.85rem;color:#2b443a">
+            <strong>Demo Credentials (Email &amp; Password)</strong>
+            <span style="font-size:.75rem;background:#e1ebde;padding:.15rem .5rem;border-radius:999px;font-weight:600">Synthetic demo</span>
+          </div>
+          ${creds.map((acc, idx) => `
+            <div style="padding:.65rem;border:1px solid #d7e2d5;border-radius:.6rem;background:#fffefa;margin-bottom:.5rem;display:grid;gap:.35rem">
+              <div style="display:flex;justify-content:space-between;align-items:baseline"><strong>${acc.label}</strong><small style="color:#54685f">${acc.secondary || ''}</small></div>
+              <div style="display:flex;gap:.4rem;align-items:center;font-size:.83rem"><span>Email:</span><code>${acc.email}</code><button type="button" class="btn quiet" data-p-copy="${acc.email}">Copy email</button></div>
+              <div style="display:flex;gap:.4rem;align-items:center;font-size:.83rem"><span>Password:</span><code>${acc.password}</code><button type="button" class="btn quiet" data-p-copy="${acc.password}">Copy password</button></div>
+              <div style="display:flex;gap:.45rem;margin-top:.2rem">
+                <button type="button" class="btn quiet" data-p-use="${idx}">Use Demo Credentials</button>
+                <button type="button" class="btn primary" data-p-login="${idx}">Demo Login</button>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+        <form id="parent-email-form" style="margin-bottom:1.1rem;padding-bottom:1rem;border-bottom:1px solid #d7e2d5;display:grid;gap:.65rem">
+          <label>School Email <input name="email" type="email" autocomplete="username" placeholder="parent@classweave.test" required></label>
+          <label>Password <input name="password" id="parent-email-password" type="password" autocomplete="current-password" required></label>
+          <div style="display:flex;gap:.5rem;align-items:center">
+            <button type="button" id="parent-email-toggle" class="btn quiet" aria-pressed="false">Show password</button>
+            <button type="submit" class="btn primary">Sign in with Email</button>
+          </div>
+          <p class="login-feedback" id="parent-email-error" role="alert" hidden></p>
+        </form>
+        <p style="font-size:.83rem;color:#54685f;margin:0 0 .5rem">Or sign in with registered mobile &amp; OTP:</p>
+      `;
+      const pForm = emailMount.querySelector('#parent-email-form');
+      const pErr = emailMount.querySelector('#parent-email-error');
+      const pToggle = emailMount.querySelector('#parent-email-toggle');
+      const pPass = emailMount.querySelector('#parent-email-password');
+      pToggle?.addEventListener('click', () => {
+        const show = pPass.type === 'password';
+        pPass.type = show ? 'text' : 'password';
+        pToggle.textContent = show ? 'Hide password' : 'Show password';
+        pToggle.setAttribute('aria-pressed', String(show));
+      });
+      emailMount.addEventListener('click', async ev => {
+        const btn = ev.target.closest('button');
+        if (!btn) return;
+        if (btn.dataset.pCopy !== undefined) {
+          try { await doc.defaultView?.navigator?.clipboard?.writeText(btn.dataset.pCopy); message(status, 'Copied to clipboard.'); } catch {}
+          return;
+        }
+        if (btn.dataset.pUse !== undefined) {
+          const acc = creds[Number(btn.dataset.pUse)];
+          if (acc && pForm) {
+            pForm.elements.email.value = acc.email;
+            pForm.elements.password.value = acc.password;
+            if (pErr) pErr.hidden = true;
+            message(status, `Demo credentials filled for ${acc.label}.`);
+          }
+          return;
+        }
+        if (btn.dataset.pLogin !== undefined) {
+          const acc = creds[Number(btn.dataset.pLogin)];
+          if (!acc) return;
+          try {
+            if (pErr) pErr.hidden = true;
+            const identity = await api('login', { account: 'parent', email: acc.email, password: acc.password });
+            await onSignIn(identity);
+          } catch (err) {
+            if (pErr) { pErr.textContent = err.message; pErr.hidden = false; }
+          }
+        }
+      });
+      pForm?.addEventListener('submit', async ev => {
+        ev.preventDefault();
+        if (pErr) pErr.hidden = true;
+        try {
+          const identity = await api('login', { account: 'parent', email: pForm.elements.email.value, password: pForm.elements.password.value });
+          await onSignIn(identity);
+        } catch (err) {
+          if (pErr) { pErr.textContent = err.message; pErr.hidden = false; }
+        }
+      });
+    }).catch(() => {});
+  }
 }

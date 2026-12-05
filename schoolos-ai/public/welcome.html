@@ -3,36 +3,113 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>ClassWeave | School workspace</title>
+  <title>ClassWeave | School Workspace</title>
   <style>
     * { box-sizing: border-box; }
-    body { margin: 0; background: #f8f6ef; color: #253730; font: 1rem/1.6 system-ui, sans-serif; }
-    header, main { width: min(100% - 2.5rem, 58rem); margin-inline: auto; }
-    header { padding-block: 1.5rem; border-bottom: 1px solid #ced8ca; font-weight: 700; }
-    main { padding-block: clamp(2.5rem, 9vw, 7rem); }
-    h1 { font: 500 clamp(2.8rem, 8vw, 5.5rem)/1.02 Georgia, serif; letter-spacing: -.045em; margin: 0; }
-    main > p { max-width: 37rem; margin: 1.2rem 0 2.5rem; color: #43574e; }
-    nav { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: 1rem; }
-    nav a { display: block; padding: 1.35rem; border: 1px solid #ccd8cc; border-radius: 1rem; background: #fffefa; color: #253730; text-decoration: none; }
-    nav a:hover { background: #ebf1e7; }
-    nav a:focus-visible { outline: 3px solid #4c6950; outline-offset: 3px; }
-    strong, span { display: block; }
-    span { margin-top: .4rem; color: #43574e; }
-    .practice { margin-block: 1.5rem 0; font-size: .9rem; }
+    body { margin: 0; background: #f8f6ef; color: #253730; font: 1rem/1.55 system-ui, -apple-system, sans-serif; }
+    header, main { width: min(100% - 2.5rem, 68rem); margin-inline: auto; }
+    header { padding-block: 1.35rem; border-bottom: 1px solid #ced8ca; display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+    .brand { display: flex; align-items: center; gap: .7rem; font-weight: 700; font-size: 1.05rem; }
+    .brand-mark { width: 2rem; height: 2rem; border-radius: .55rem; background: #1e3f35; color: #f8f6ef; display: grid; place-items: center; font-weight: 700; }
+    .header-tag { font-size: .85rem; color: #43574e; }
+    main { padding-block: clamp(2rem, 6vw, 4.5rem); }
+    h1 { font: 500 clamp(2.2rem, 5.5vw, 4rem)/1.05 Georgia, serif; letter-spacing: -.035em; margin: 0; }
+    .lead { max-width: 42rem; margin: .9rem 0 2.2rem; color: #43574e; font-size: 1.05rem; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); gap: 1.15rem; }
+    .card { display: flex; flex-direction: column; justify-content: space-between; padding: 1.4rem; border: 1px solid #ccd8cc; border-radius: 1rem; background: #fffefa; box-shadow: 0 2px 8px rgba(37, 55, 48, .04); transition: border-color .15s, box-shadow .15s; }
+    .card:hover { border-color: #8ca693; box-shadow: 0 6px 18px rgba(37, 55, 48, .08); }
+    .card-head { display: flex; align-items: center; gap: .75rem; margin-bottom: .65rem; }
+    .icon { width: 2.35rem; height: 2.35rem; border-radius: .65rem; background: #ebf1e7; display: grid; place-items: center; font-size: 1.25rem; flex: none; }
+    .card h2 { margin: 0; font-size: 1.18rem; color: #1d322a; }
+    .desc { margin: 0 0 .85rem; color: #43574e; font-size: .93rem; }
+    .resp { margin: 0 0 1.25rem; padding-left: 1.15rem; color: #364b42; font-size: .88rem; }
+    .resp li { margin-bottom: .25rem; }
+    .actions { display: flex; flex-wrap: wrap; gap: .55rem; margin-top: auto; }
+    .enter-btn, .demo-btn { display: inline-flex; align-items: center; justify-content: center; padding: .55rem .95rem; border-radius: .55rem; font-size: .9rem; font-weight: 600; text-decoration: none; cursor: pointer; }
+    .enter-btn { background: #1e3f35; color: #fffefa; border: 1px solid #1e3f35; }
+    .enter-btn:hover { background: #295246; }
+    .demo-btn { background: #ebf1e7; color: #1e3f35; border: 1px solid #b9cbb9; }
+    .demo-btn:hover { background: #dce7d6; }
+    .enter-btn:focus-visible, .demo-btn:focus-visible { outline: 3px solid #4c6950; outline-offset: 2px; }
+    .practice { margin-block: 1.8rem 0; font-size: .88rem; color: #43574e; }
     .practice a { color: #345747; text-underline-offset: .18em; }
   </style>
 </head>
 <body>
-  <header>ClassWeave</header>
+  <header>
+    <div class="brand"><span class="brand-mark">C</span><span>ClassWeave · SchoolPulse AI</span></div>
+    <span class="header-tag">Role-based School Operations</span>
+  </header>
   <main>
-    <h1>Your school workspace</h1>
-    <p>Choose how you use ClassWeave to open the right workspace.</p>
-    <nav aria-label="Choose your school role">
-      <a href="/staff/?role=teacher"><strong>Teacher</strong><span>Open your classes, schedule, and personal workspace.</span></a>
-      <a href="/staff/?role=principal"><strong>Principal or HOD</strong><span>Manage school records, staff requests, and approvals.</span></a>
-      <a href="/student/"><strong>Student</strong><span>View your assignments, timetable, and feedback.</span></a>
+    <h1>Choose your school workspace</h1>
+    <p class="lead">Select your role to open a dedicated workspace with role-scoped permissions, live institutional data, and AI coordination.</p>
+    <section class="grid" aria-label="School workspaces">
+      <article class="card">
+        <div>
+          <div class="card-head"><span class="icon" aria-hidden="true">🏛️</span><h2>Principal Workspace</h2></div>
+          <p class="desc">Full institutional leadership, approvals, analytics, and school-wide oversight.</p>
+          <ul class="resp">
+            <li>School-wide analytics &amp; risk detection</li>
+            <li>Staff, HOD &amp; department management</li>
+            <li>Leave, substitution &amp; AI decision approvals</li>
+          </ul>
+        </div>
+        <div class="actions">
+          <a class="enter-btn" href="/staff/?role=principal">Enter Workspace</a>
+          <!-- demo-principal -->
+        </div>
+      </article>
+
+      <article class="card">
+        <div>
+          <div class="card-head"><span class="icon" aria-hidden="true">🧭</span><h2>HOD Workspace</h2></div>
+          <p class="desc">Department-scoped academic coordination, teacher workload, and delegation.</p>
+          <ul class="resp">
+            <li>Department teachers &amp; workload balance</li>
+            <li>Academic progress &amp; exam coordination</li>
+            <li>Leave review &amp; principal escalations</li>
+          </ul>
+        </div>
+        <div class="actions">
+          <a class="enter-btn" href="/staff/?role=hod">Enter Workspace</a>
+          <!-- demo-hod -->
+        </div>
+      </article>
+
+      <article class="card">
+        <div>
+          <div class="card-head"><span class="icon" aria-hidden="true">📘</span><h2>Teacher Workspace</h2></div>
+          <p class="desc">Personal teaching hub for classes, attendance, assignments, and leave.</p>
+          <ul class="resp">
+            <li>Attendance marking &amp; marks entry</li>
+            <li>Assignments, grading &amp; lesson plans</li>
+            <li>Leave requests &amp; substitute offers</li>
+          </ul>
+        </div>
+        <div class="actions">
+          <a class="enter-btn" href="/staff/?role=teacher">Enter Workspace</a>
+          <!-- demo-teacher -->
+        </div>
+      </article>
+
+      <article class="card">
+        <div>
+          <div class="card-head"><span class="icon" aria-hidden="true">🎓</span><h2>Student Workspace</h2></div>
+          <p class="desc">Personal learning portal for timetable, assignments, marks, and study plans.</p>
+          <ul class="resp">
+            <li>Timetable, exams &amp; attendance history</li>
+            <li>Assignment submissions &amp; teacher feedback</li>
+            <li>AI study planner &amp; recovery tasks</li>
+          </ul>
+        </div>
+        <div class="actions">
+          <a class="enter-btn" href="/student/">Enter Workspace</a>
+          <!-- demo-student -->
+        </div>
+      </article>
+
       <!-- parent-entry -->
-    </nav>
+    </section>
     <!-- practice-entry -->
   </main>
 </body>

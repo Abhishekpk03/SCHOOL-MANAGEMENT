@@ -1,5 +1,6 @@
 import {geminiFailure,GeminiError,type Reasoner} from './agents-model.ts';
 import {extractionJob} from './hub.ts';
+import {DEMO_ACCOUNTS} from './demo-seed.ts';
 
 import {readFileSync} from 'node:fs';
 import {createHash,randomBytes,scryptSync,timingSafeEqual} from 'node:crypto';
@@ -8,7 +9,7 @@ import type {DatabaseSync,SQLInputValue} from 'node:sqlite';
 type Row=Record<string,any>;
 type Actor={id:string;school:string;role:string};
 type Access={identity:(req:IncomingMessage)=>Actor|undefined;origin:(req:IncomingMessage)=>string;attachment:(actor:Actor,id:string)=>Row|undefined};
-type Config={school?:string;token?:string;maxPeriods?:number;reasoner?:Reasoner;providerStatus?:()=>unknown;localStudyEvents?:boolean};
+type Config={school?:string;token?:string;maxPeriods?:number;reasoner?:Reasoner;providerStatus?:()=>unknown;localStudyEvents?:boolean;demo?:boolean};
 class OpsError extends Error{status:number;constructor(status:number,msg:string){super(msg);this.status=status;}}
 function check(value:unknown,msg:string,status=400):asserts value{if(!value)throw new OpsError(status,msg);}
 const uuid=()=>crypto.randomUUID(), now=()=>new Date().toISOString(), hash=(s:string)=>createHash('sha256').update(s).digest('hex');
@@ -1927,6 +1928,10 @@ export function createOperations(db:DatabaseSync,access:Access,config:Config={})
     const route=url.pathname.slice('/student/api/'.length);
     const account=studentActor(req), date=url.searchParams.get('date');
     if(req.method==='GET'){
+     if(route==='status'){
+      const valid=Boolean(account&&student(account.school,account.student));
+      return send(200,{authenticated:valid,demoMode:Boolean(config.demo),...(config.demo?{demoAccounts:DEMO_ACCOUNTS.filter(a=>a.role==='student')}:{})});
+     }
      check(account,'Sign in as a student.',401);
      if(route==='file')return download(res,visibleFile(undefined,account,url.searchParams.get('id')??''),url.searchParams.get('preview')==='1');
      if(route==='receipt'){
@@ -1952,8 +1957,12 @@ export function createOperations(db:DatabaseSync,access:Access,config:Config={})
      studentSession(res,row,origin);return {ok:true};
     }));
     if(route==='login'){
-     const row=get('SELECT sa.* FROM ops_student_accounts sa JOIN staff_schools s ON sa.school=s.id WHERE lower(s.name)=lower(?) AND sa.student=? AND sa.password IS NOT NULL',clean(input.school),clean(input.student));
+     const email=clean(input.email).toLowerCase()||(clean(input.student).includes('@')?clean(input.student).toLowerCase():'');
+     const row=email
+      ?get('SELECT * FROM ops_student_accounts WHERE lower(email)=? AND password IS NOT NULL',email)
+      :get('SELECT sa.* FROM ops_student_accounts sa JOIN staff_schools s ON sa.school=s.id WHERE lower(s.name)=lower(?) AND sa.student=? AND sa.password IS NOT NULL',clean(input.school),clean(input.student));
      check(row&&passwordOK(String(input.password??''),row.password)&&student(row.school,row.student),'Student credentials are invalid.',401);
+     if(account?.token)run('DELETE FROM ops_student_sessions WHERE token=?',account.token);
      studentSession(res,row,origin);return send(200,{ok:true});
     }
     check(account&&student(account.school,account.student),'Sign in as a student.',401);

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { parentAccounts, students } from './school.ts';
 import { RequestError } from './auth.ts';
+import { ensureDemoSchema, verifyPasswordHash } from './demo-seed.ts';
 
 type Account = { id: string; name: string; active: number };
 type DemoAccount = Pick<Account, 'id' | 'name'> & { mobile: string };
@@ -22,6 +23,7 @@ export function createParentStore(db: DatabaseSync) {
     );
     CREATE TABLE IF NOT EXISTS parent_migrations (name TEXT PRIMARY KEY);
   `);
+  ensureDemoSchema(db);
   db.exec('BEGIN IMMEDIATE');
   try {
     if (!db.prepare("SELECT 1 FROM parent_migrations WHERE name = 'existing-demo-accounts'").get()) {
@@ -40,6 +42,7 @@ export function createParentStore(db: DatabaseSync) {
   }
 
   const byMobile = db.prepare('SELECT id, name, active FROM parent_accounts WHERE mobile = ?');
+  const byEmail = db.prepare('SELECT a.id, a.name, a.active, c.password FROM parent_credentials c JOIN parent_accounts a ON a.id = c.parent_id WHERE lower(c.email) = lower(?)');
   const activeDemo = db.prepare('SELECT id, name, mobile FROM parent_accounts WHERE active=1 AND id=?');
   const activeAccounts = db.prepare('SELECT id, name, mobile FROM parent_accounts WHERE active=1 ORDER BY id');
   const byId = db.prepare('SELECT id, name, active FROM parent_accounts WHERE id = ?');
@@ -52,6 +55,11 @@ export function createParentStore(db: DatabaseSync) {
 
   return {
     byMobile: (mobile: string) => byMobile.get(mobile) as Account | undefined,
+    byEmailPassword(email: string, password: string): Account | undefined {
+      const row = byEmail.get(email.trim().toLowerCase()) as (Account & { password: string }) | undefined;
+      if (!row || !row.active || !verifyPasswordHash(password, row.password)) return undefined;
+      return { id: row.id, name: row.name, active: row.active };
+    },
     demoAccount(id: string) {
       const row = activeDemo.get(id) as DemoAccount | undefined;
       return row && isDemoAccount(row) ? row : undefined;

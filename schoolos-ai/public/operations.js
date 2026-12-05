@@ -36,7 +36,8 @@ export function mountOperations(root,feedback,start='dashboard',sourceAttachment
  const teacherSections=[['dashboard','Home'],['classes','My Classes'],['students','My Students'],['assignments','Academic Work'],['personal','My Personal Space'],['timetable','Schedule'],['communication','Communication'],['leave','Documents & Requests']];
  const teacherGroups=[[['assignments','Assignments'],['attendance','Attendance'],['progress','Academic progress']],[['timetable','Timetable'],['changes','Schedule changes'],['offers','Substitution requests']],[['leave','Leave letters'],['profile','My profile']]];
  const tabs=()=>own()?teacherSections:[['dashboard','Operations overview'],['workflows','Workflow Activity'],['tasks','Staff tasks'],['leave','Leave inbox'],['offers','Substitution coordination'],['timetable','Timetable'],['notifications','Notifications'],['profile','Link accounts']];
- const slots=(rows)=>rows.map(p=>[p.identifier,p.day+' '+p.start+' · '+p.class+p.section+' · '+p.subject]);
+ const capDay=(d)=>d?String(d)[0].toUpperCase()+String(d).slice(1):'';
+const slots=(rows)=>rows.map(p=>[p.identifier,capDay(p.day)+' '+p.start+' · '+p.class+p.section+' · '+p.subject]);
  const pupils=()=>[['','Choose a student'],...w.students.map(s=>[s.identifier,s.name+' · '+s.class+s.section])];
  const classes=()=>[...new Set(w.classes.map(p=>p.class+p.section))];
  const periodFields=(selected='')=>'<div class="hub-fields">'+val('date',w.date)+select('Period','period',[['','Choose a period'],...slots(w.timetable)],selected,'required')+'</div>';
@@ -48,7 +49,7 @@ export function mountOperations(root,feedback,start='dashboard',sourceAttachment
   all:true, awaiting:!r.submitted, submitted:Boolean(r.submitted), late:a.status==='published'&&late(a,r), grading:r.submitted&&r.score==null
  })[submissionFilter]);
  const dateForm=()=>form('date',fld('School date','date','date',date||w.date,'required'),'Show date');
- const schedules=(entries)=>entries.length?entries.map(p=>line(p.subject+' · '+p.class+p.section,p.day+' '+p.start+'–'+p.end+(p.room?' · '+p.room:'')+(p.teacher?' · '+(w.teachers.find(t=>t.identifier===p.teacher)?.name??p.teacher):''),p.override?status('Temporary change'):'')).join(''):none('No applicable timetable periods.');
+ const schedules=(entries)=>entries.length?entries.map(p=>line(p.subject+' · '+p.class+p.section,capDay(p.day)+' '+p.start+'–'+p.end+(p.room?' · '+p.room:'')+(p.teacher?' · '+(w.teachers.find(t=>t.identifier===p.teacher)?.name??p.teacher):''),p.override?status('Temporary change'):'')).join(''):none('No applicable timetable periods.');
  function sharedResponsibilities(){
   const activities=w.assignments.filter(x=>x.status==='published'&&x.recipients.length>=2);
   const create=activities.length?form('group-task',val('action','create')+select('Activity','assignment',activities.map(x=>[x.id,x.title+' · '+x.recipients.map(r=>r.student).join(', ')]))+fld('Shared responsibility (ungraded)','title','text','','required')+fld('Participant student IDs, separated by commas','members','text','','required')+fld('Initial owner ID','owner','text','','required'),'Assign group responsibility'):'';
@@ -498,6 +499,12 @@ export function mountOperations(root,feedback,start='dashboard',sourceAttachment
       assistantReply={message:completed.kind==='student-message'?'Message sent to '+completed.count+' student inbox(es).':'Assignment published to the intended students.'};
       feedback(assistantReply.message);
      }
+    }else if((route==='teacher-assist'||route==='teacher-catch-up')&&(reply.question||reply.message)){
+     await reviewDialog({
+      title:route==='teacher-catch-up'?'Catch-Up AI Agent':'Teacher AI Assistant',
+      badge:reply.mode||'AI Agent',
+      details:[reply.question||reply.message]
+     });
     }
     if(reply.page){page=reply.page;if(reply.student)selectedStudent=reply.student;if(reply.profileTab)profileTab=reply.profileTab;if(reply.date)date=reply.date;else if(reply.page==='timetable')date=w.today;feedback(reply.message);}
     if(assistantReply.message)assistantText='';

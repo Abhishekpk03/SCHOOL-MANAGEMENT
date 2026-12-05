@@ -1,12 +1,18 @@
-export function reviewDialog({title, details = [], items = [], confirm, decline}) {
+export function reviewDialog({title, badge = 'AI Agent Review', details = [], items = [], confirm, decline}) {
  const dialog = document.createElement('dialog');
  dialog.className = 'workflow-review';
  dialog.setAttribute('aria-label', title);
- const heading = document.createElement('h2');
- heading.textContent = title;
  const form = document.createElement('form');
  form.method = 'dialog';
  form.addEventListener('submit', event => event.stopPropagation());
+ if (badge) {
+  const pill = document.createElement('span');
+  pill.className = 'workflow-review-badge';
+  pill.textContent = badge;
+  form.append(pill);
+ }
+ const heading = document.createElement('h2');
+ heading.textContent = title;
  form.append(heading);
  for (const detail of details) {
   const paragraph = document.createElement('p');
@@ -32,7 +38,7 @@ export function reviewDialog({title, details = [], items = [], confirm, decline}
   button.type = 'submit';
   button.className = value === 'accept' ? 'btn primary' : 'btn secondary';
   button.textContent = label;
-  button.autofocus = value === 'cancel';
+  button.autofocus = value === 'accept' || (!confirm && value === 'cancel');
   controls.append(button);
  }
  form.append(controls);

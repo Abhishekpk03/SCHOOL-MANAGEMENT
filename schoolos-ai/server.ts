@@ -2,6 +2,7 @@ import {createOperations} from './operations.ts';
 import {createInstitutional} from './institutional.ts';
 import {createCoordination} from './coordination.ts';
 import {createCoordinationAgent} from './coordination-agent.ts';
+import {DEMO_ACCOUNTS, seedDemoWorkspace} from './demo-seed.ts';
 import {databasePath} from './local-database.ts';
 import {createHub} from './hub.ts';
 import {createStaffPlatform} from './staff.ts';
@@ -74,13 +75,14 @@ if(process.env.BIND_HOST&&process.env.BIND_HOST!=='127.0.0.1'&&!staffOrigin&&!la
 const hasStaffSchool=Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='staff_schools'").get())&&Boolean(db.prepare('SELECT 1 FROM staff_schools LIMIT 1').get());
 const generatedSetupKey=import.meta.main&&demo&&!hasStaffSchool&&!process.env.STAFF_SETUP_KEY?randomBytes(24).toString('base64url'):undefined;
 if(generatedSetupKey)console.log('First principal setup code (local use only): '+generatedSetupKey);
-const staffPlatform=createStaffPlatform(db,{setupKey:process.env.STAFF_SETUP_KEY||generatedSetupKey,publicOrigin:staffOrigin,allowLoopbackAliases:process.env.STAFF_LOOPBACK_TEST==='1',lanOrigins});
+const staffPlatform=createStaffPlatform(db,{setupKey:process.env.STAFF_SETUP_KEY||generatedSetupKey,publicOrigin:staffOrigin,allowLoopbackAliases:process.env.STAFF_LOOPBACK_TEST==='1',lanOrigins,demo});
 const hub=createHub(db,staffPlatform,{reasoner:demo||process.env.HUB_GEMINI_SCHEMA==='true'?model:undefined,hosts:(process.env.HUB_SOURCE_HOSTS??'').split(',').map(host=>host.trim().toLowerCase()).filter(Boolean)});
 const externalMode=!demo||process.env.SCHOOL_AGENT_MODE==='external';
 const agentScope=externalMode?{school:process.env.SCHOOL_AGENT_SCHOOL_ID,token:process.env.SCHOOL_AGENT_TOKEN}:{};
-const operations=createOperations(db,staffPlatform,{...agentScope,localStudyEvents:demo,maxPeriods:Number(process.env.SCHOOL_MAX_PERIODS)||8,reasoner:model,providerStatus:()=>model?.status()??{state:modelError?'error':'missing-key',lastError:modelError}});
+const operations=createOperations(db,staffPlatform,{...agentScope,localStudyEvents:demo,maxPeriods:Number(process.env.SCHOOL_MAX_PERIODS)||8,reasoner:model,providerStatus:()=>model?.status()??{state:modelError?'error':'missing-key',lastError:modelError},demo});
 const institutional=createInstitutional(db,staffPlatform,{...agentScope,parentToken:externalMode?process.env.PARENT_INTEGRATION_TOKEN:undefined});
 const coordination=createCoordination(db,staffPlatform,agentScope);
+if(demo)seedDemoWorkspace(db);
 const coordinationAgent=createCoordinationAgent(db,model);
 const operationsTimer=setInterval(()=>{try{operations.tick();}catch{console.error('School operation retry scheduled.');}},3500).unref();
 const hubTimer=setInterval(()=>{void hub.step().catch(()=>console.error('Data Hub worker temporarily unavailable.'));},1200).unref();
@@ -162,8 +164,13 @@ export async function handleRequest(req:IncomingMessage,res:ServerResponse){
   res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
   const welcome=await readFile('public/welcome.html','utf8');
   res.end(welcome
-   .replace('<!-- parent-entry -->',demo?'<a href="/parent/"><strong>Parent</strong><span>View your child’s schoolwork, attendance and updates.</span></a>':'')
-   .replace('<!-- practice-entry -->',demo?'<p class="practice"><a href="/demo/?signin=1">Practice accounts and demo passwords</a></p>':''));return;
+   .replaceAll('<!-- demo-principal -->',demo?'<a class="demo-btn" href="/staff/?role=principal&demo=1">Demo Access</a>':'')
+   .replaceAll('<!-- demo-hod -->',demo?'<a class="demo-btn" href="/staff/?role=hod&demo=1">Demo Access</a>':'')
+   .replaceAll('<!-- demo-teacher -->',demo?'<a class="demo-btn" href="/staff/?role=teacher&demo=1">Demo Access</a>':'')
+   .replaceAll('<!-- demo-student -->',demo?'<a class="demo-btn" href="/student/?demo=1">Demo Access</a>':'')
+   .replaceAll('<!-- demo-parent -->',demo?'<a class="demo-btn" href="/parent/?demo=1">Demo Access</a>':'')
+   .replace('<!-- parent-entry -->',demo?'<article class="card"><div class="card-head"><span class="icon" aria-hidden="true">👪</span><h2>Parent Workspace</h2></div><p class="desc">Follow your child’s attendance, marks, assignments, fees, and teacher updates.</p><ul class="resp"><li>Child academic progress &amp; attendance</li><li>Fee status &amp; school announcements</li><li>Teacher messages &amp; appointments</li></ul><div class="actions"><a class="enter-btn" href="/parent/">Enter Workspace</a>'+(demo?'<a class="demo-btn" href="/parent/?demo=1">Demo Access</a>':'')+'</div></article>':'')
+   .replace('<!-- practice-entry -->',demo?'<p class="practice"><a href="/demo/?signin=1">Legacy practice accounts &amp; OTP sandbox</a></p>':''));return;
  }
  if(url.pathname.startsWith('/staff')||url.pathname.startsWith('/student')||url.pathname.startsWith('/review-dialog.')){
  if(staticFiles[url.pathname] && req.method==='GET'){const [file,type]=staticFiles[url.pathname];res.writeHead(200,{'Content-Type':type,'X-Content-Type-Options':'nosniff',...((url.pathname.startsWith('/staff')||url.pathname.startsWith('/student'))?{'Referrer-Policy':'no-referrer','Cache-Control':'no-store','Content-Security-Policy':"default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors "+(url.pathname==="/staff/panel"?"'self'":"'none'")+"; img-src 'self' data:; media-src 'self' blob:"}:{})});res.end(await readFile('public/'+file));return;}
@@ -185,6 +192,10 @@ export async function handleRequest(req:IncomingMessage,res:ServerResponse){
      .filter(role=>process.env['SCHOOLOS_'+role.toUpperCase()+'_PASSWORD']===undefined)
      .map(role=>[role,users[role].password])):undefined;
    return send(200,{parentDemo,demoPasswords});
+ }
+ if(req.method==='GET'&&url.pathname==='/api/parent-demo-credentials'){
+   if(!devParentLogin())return send(403,{error:'Parent sign-in is unavailable in this environment.'});
+   return send(200,{accounts:DEMO_ACCOUNTS.filter(a=>a.role==='parent')});
  }
  if(req.method==='GET'&&url.pathname==='/api/parent-demo-accounts'){
    if(!devParentLogin())return send(403,{error:'Parent sign-in is unavailable in this environment.'});
@@ -213,23 +224,33 @@ export async function handleRequest(req:IncomingMessage,res:ServerResponse){
    let identity:{role:Role;name:string;parentId?:string};
    if(role==='parent'){
      if(!devParentLogin())return send(403,{error:'Parent sign-in requires a configured identity provider.'});
-     const byId=Object.hasOwn(input,'parentId');
-     fields(input,byId?['account','parentId','otp']:['account','mobile','otp']);
-     const selected=byId?parents.demoAccount(string(input.parentId,'demo parent account',64)):undefined;
-     const mobile=selected?.mobile??(typeof input.mobile==='string'?input.mobile.trim():'');
-     sessions.allowLogin(address,/^\d{10}$/.test(mobile)?mobile:undefined);
-     if(byId&&!selected)return send(401,{error:unavailableDemoAccount});
-     if(!/^\d{10}$/.test(mobile))return send(401,{error:parentLoginError});
-     if(!otpToken||!sessions.matchesOtp(otpToken,selected?'parent:'+selected.id:mobile)){
-       return send(401,{error:'Request a new verification code for this parent account.'});
+     if(Object.hasOwn(input,'email')){
+       fields(input,['account','email','password']);
+       sessions.allowLogin(address);
+       const email=string(input.email,'email',160);
+       const password=typeof input.password==='string'?input.password:'';
+       const parent=parents.byEmailPassword(email,password);
+       if(!parent)return send(401,{error:'Email or password is incorrect, or the account is inactive.'});
+       identity={role,name:parent.name,parentId:parent.id};
+     }else{
+       const byId=Object.hasOwn(input,'parentId');
+       fields(input,byId?['account','parentId','otp']:['account','mobile','otp']);
+       const selected=byId?parents.demoAccount(string(input.parentId,'demo parent account',64)):undefined;
+       const mobile=selected?.mobile??(typeof input.mobile==='string'?input.mobile.trim():'');
+       sessions.allowLogin(address,/^\d{10}$/.test(mobile)?mobile:undefined);
+       if(byId&&!selected)return send(401,{error:unavailableDemoAccount});
+       if(!/^\d{10}$/.test(mobile))return send(401,{error:parentLoginError});
+       if(!otpToken||!sessions.matchesOtp(otpToken,selected?'parent:'+selected.id:mobile)){
+         return send(401,{error:'Request a new verification code for this parent account.'});
+       }
+       const registered=selected?undefined:parents.byMobile(mobile);
+       const parent=selected??(registered?.active?registered:undefined);
+       if(!secretMatches(input.otp,demoOtp)||!parent){
+         return send(401,{error:selected?'The verification code is incorrect. Try again or request a new code.':parentLoginError});
+       }
+       sessions.verifiedMobile(mobile,otpToken);
+       identity={role,name:parent.name,parentId:parent.id};
      }
-     const registered=selected?undefined:parents.byMobile(mobile);
-     const parent=selected??(registered?.active?registered:undefined);
-     if(!secretMatches(input.otp,demoOtp)||!parent){
-       return send(401,{error:selected?'The verification code is incorrect. Try again or request a new code.':parentLoginError});
-     }
-     sessions.verifiedMobile(mobile,otpToken);
-     identity={role,name:parent.name,parentId:parent.id};
    }else{
      fields(input,['account','password']);
      sessions.allowLogin(address);
@@ -458,6 +479,13 @@ export function closeWorkspace(){
 }
 if(import.meta.main){
 const server=createServer(handleRequest);
+server.on('error',(err:NodeJS.ErrnoException)=>{
+  if(err.code==='EADDRINUSE'){
+    console.error(`Port ${port} is already in use. Another ClassWeave/SchoolPulse server may already be running at http://127.0.0.1:${port}.`);
+    process.exit(1);
+  }
+  throw err;
+});
 server.listen(port,process.env.BIND_HOST??'127.0.0.1',()=>{
   const address=server.address();
   console.log('SchoolPulse AI listening at '+(typeof address==='object'&&address?'http://127.0.0.1:'+address.port:origin));

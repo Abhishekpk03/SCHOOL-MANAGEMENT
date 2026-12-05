@@ -1,7 +1,7 @@
 import {reviewDialog} from '/review-dialog.js';
 const app=document.querySelector('#student-app'),note=document.querySelector('#notice');
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-let invite=location.hash.slice(1),workspace=null,date='',busy=false,connected=true;
+let invite=location.hash.slice(1),workspace=null,date='',busy=false,connected=true,demoMode=false,demoAccounts=[];
 let pendingDraw=false,workFilter='All',subjectFilter='All',scheduleView='Today',notifFilter='All',requestFilter='All';
 let page='Home',chat=false,notifOpen=false,commandText='',commandReply='';
 const pages=['Home','My Learning','My Work','My Schedule','Study Planner','My Progress','Teachers & Requests','My Records'];
@@ -29,9 +29,16 @@ function readFileAsBase64(file){
  });
 }
 function login(){
- app.innerHTML='<main class="gate"><section class="gate-brand"><div><h1>ClassWeave</h1><p>Student workspace</p></div></section><section class="gate-form"><a class="back" href="/">Choose another workspace</a><h2>'+(invite?'Activate student account':'Student sign-in')+'</h2><form data-action="'+(invite?'join':'login')+'">'+
- (!invite?'<label>School name<input name="school" required></label><label>Student identifier<input name="student" required></label>':'')+
- '<label>Password<input id="student-password" type="password" name="password" required autocomplete="'+(invite?'new-password':'current-password')+'" '+(invite?'minlength="12"':'')+'></label><button type="button" class="btn quiet" data-student-password aria-controls="student-password" aria-pressed="false">Show password</button><button class="btn primary">'+(invite?'Activate account':'Sign in')+'</button></form></section></main>';
+ const demoHtml=demoMode&&!invite&&demoAccounts.length?'<div class="demo-box" aria-label="Demo credentials"><div class="demo-box-head"><strong>Demo Credentials</strong><span>Synthetic demo environment</span></div>'+
+  demoAccounts.map((acc,idx)=>'<div class="demo-account">'+
+   '<div class="demo-account-title"><strong>'+esc(acc.label)+'</strong>'+(acc.secondary?'<small>'+esc(acc.secondary)+'</small>':'')+'</div>'+
+   '<div class="demo-cred-row"><span>School Email</span><code>'+esc(acc.email)+'</code><button type="button" class="btn mini quiet" data-copy-text="'+esc(acc.email)+'">Copy email</button></div>'+
+   '<div class="demo-cred-row"><span>Password</span><code>'+esc(acc.password)+'</code><button type="button" class="btn mini quiet" data-copy-text="'+esc(acc.password)+'">Copy password</button></div>'+
+   '<div class="demo-cred-actions"><button type="button" class="btn secondary" data-use-demo="'+idx+'">Use Demo Credentials</button><button type="button" class="btn primary" data-demo-login="'+idx+'">Demo Login</button></div>'+
+  '</div>').join('')+'</div>':'';
+ app.innerHTML='<main class="gate"><section class="gate-brand"><div class="brand-mark">C</div><div><strong>ClassWeave</strong><small>Student workspace</small></div><h1>Your learning day, organized.</h1><p>View your timetable, submit assignments, track marks, and plan your study sessions.</p></section><section class="gate-form"><a class="back" href="/">← Choose another workspace</a><h2>'+(invite?'Activate student account':'Student Sign-In')+'</h2><p>'+(invite?'Choose a password to activate your student account.':'Sign in with your student school email (or student ID) and password.')+'</p>'+demoHtml+'<form id="student-login-form" data-action="'+(invite?'join':'login')+'">'+
+ (!invite?'<label>School email or Student ID<input name="email" type="text" required autocomplete="username" placeholder="student@classweave.test"></label>':'')+
+ '<label>Password<input id="student-password" type="password" name="password" required autocomplete="'+(invite?'new-password':'current-password')+'" '+(invite?'minlength="12"':'')+'></label><button type="button" class="btn quiet" data-student-password aria-controls="student-password" aria-pressed="false">Show password</button><p id="student-login-error" class="gate-error" role="alert" hidden></p><button class="btn primary">'+(invite?'Activate account':'Sign in')+'</button></form></section></main>';
 }
 function noticeTarget(n){
  const map={'schedule-update':'My Schedule','activity-rescheduled':'My Schedule','activity-cancelled':'My Schedule','activity-scheduled':'My Schedule','extension-response':'My Work','resubmission-response':'My Work','group-offer':'My Work','group-task':'My Work','group-file':'My Work','assignment-published':'My Work','assignment-updated':'My Work','assignment-cancelled':'My Work','feedback-released':'My Progress','performance-observation':'My Progress','attendance-update':'My Progress','learning-material':'My Learning','recovery-verified':'My Learning','study-plan':'Study Planner','study-plan-failed':'Study Planner','command-completed':'Study Planner','academic-answer':'Teachers & Requests','consultation-confirm':'Teachers & Requests','consultation-alternative':'Teachers & Requests','consultation-decline':'Teachers & Requests','student-request-resolved':'Teachers & Requests','fee-update':'My Records'};
@@ -329,8 +336,12 @@ app.addEventListener('submit',async ev=>{
   if(action==='command'){await runCommand(data.request);return;}
   if(action==='date'){date=data.date;await refresh(true);return;}
   if(action==='join')data.invite=invite;
-  await api(action,data);if(action==='join')invite='';await refresh(true);say('Saved.');
- }catch(error){say(error.message);}finally{busy=false;}
+  await api(action,data);if(action==='join')invite='';await refresh(true);say(action==='login'?'Signed in.':'Saved.');
+ }catch(error){
+  const alert=form.querySelector('#student-login-error');
+  if(alert){alert.hidden=false;alert.textContent=error.message;}
+  else say(error.message);
+ }finally{busy=false;}
 });
 
 async function runCommand(request){
@@ -379,12 +390,48 @@ app.addEventListener('click',async ev=>{
   if(btn.dataset.command){if(busy)return;busy=true;try{await runCommand(btn.dataset.command);}finally{busy=false;}return;}
   if(btn.dataset.assignmentLater){deferredAssignments.add(btn.dataset.assignmentLater);draw();return;}
   if(btn.dataset.acceptAssignment){await api('accept-assignment',{id:btn.dataset.acceptAssignment});await refresh(true);say('Assignment accepted.');return;}
+  if(btn.dataset.copyText!==undefined){
+   try{await navigator.clipboard.writeText(btn.dataset.copyText);say('Copied to clipboard.');}
+   catch{say('Copy failed — select and copy manually.');}
+   return;
+  }
+  if(btn.dataset.useDemo!==undefined){
+   const acc=demoAccounts[Number(btn.dataset.useDemo)];
+   const formNode=app.querySelector('#student-login-form');
+   if(acc&&formNode){
+    formNode.elements.email.value=acc.email;
+    formNode.elements.password.value=acc.password;
+    const err=formNode.querySelector('#student-login-error');if(err)err.hidden=true;
+    say('Demo credentials filled for '+acc.label+'.');
+   }
+   return;
+  }
+  if(btn.dataset.demoLogin!==undefined){
+   const acc=demoAccounts[Number(btn.dataset.demoLogin)];
+   if(acc){
+    if(busy)return;busy=true;
+    try{await api('login',{email:acc.email,password:acc.password});await refresh(true);}
+    catch(err){const alert=app.querySelector('#student-login-error');if(alert){alert.hidden=false;alert.textContent=err.message;}else say(err.message);}
+    finally{busy=false;}
+   }
+   return;
+  }
   if('signout'in btn.dataset){await api('logout',{});workspace=null;login();}
   if(btn.dataset.ack){await api('ack',{id:btn.dataset.ack});await refresh(true);}
  }catch(error){say(error.message);}
 });
 
-if(invite)login();else void refresh(true);
+async function initStudent(){
+ if(invite){login();return;}
+ try{
+  const status=await api('status');
+  demoMode=Boolean(status.demoMode);
+  demoAccounts=status.demoAccounts||[];
+  if(status.authenticated)await refresh(true);
+  else login();
+ }catch{await refresh(true);}
+}
+void initStudent();
 setInterval(()=>{if(workspace&&!busy)void refresh();},1800);
 
 let notifiedCompletion=false;

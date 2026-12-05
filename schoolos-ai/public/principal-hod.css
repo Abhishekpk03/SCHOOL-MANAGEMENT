@@ -211,3 +211,18 @@
 .cw-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-block: .75rem; }
 .cw-card { box-shadow: none; }
 .cw-brand { flex-wrap: wrap; }
+
+.cw-actions-row { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+.cw-actions-mt { margin-top: 0.75rem; }
+.cw-warn-text { color: var(--cw-warn); }
+
+.cw-status-wrap { max-width: 1280px; margin: 0.75rem auto 0; padding: 0 1.5rem; }
+.cw-actions-tight { gap: 0.35rem; }
+.cw-divider { border: none; border-top: 1px solid var(--cw-border); margin: 1rem 0; }
+.cw-list-mt { margin-top: 1rem; }
+.cw-muted-note { color: var(--cw-muted); font-size: 0.875rem; }
+.cw-item-block { display: block; }
+.cw-item-head { display: flex; justify-content: space-between; align-items: center; }
+.cw-item-meta { font-size: 0.85rem; color: var(--cw-muted); margin-top: 0.25rem; }
+.cw-progress { width: 100%; height: 0.5rem; margin-top: 0.45rem; accent-color: #1e3f35; }
+.cw-coord-out { margin-top: 0.75rem; font-size: 0.875rem; color: var(--cw-muted); }

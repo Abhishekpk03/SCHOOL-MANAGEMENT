@@ -2,6 +2,7 @@ import {readFileSync} from 'node:fs';
 import {createHash,randomBytes,scryptSync,timingSafeEqual} from 'node:crypto';
 import type {IncomingMessage,ServerResponse} from 'node:http';
 import type {DatabaseSync,SQLInputValue} from 'node:sqlite';
+import {DEMO_ACCOUNTS} from './demo-seed.ts';
 
 type Row=Record<string,any>;
 const id=()=>crypto.randomUUID();
@@ -36,7 +37,7 @@ const types:Record<string,string>={
  webm:'audio/webm',ogg:'audio/ogg',mp3:'audio/mpeg',m4a:'audio/mp4',wav:'audio/wav'
 };
 const emojis=['👍','❤️','🎉','👀','✅','🙏'];
-export function createStaffPlatform(db:DatabaseSync,options:{setupKey?:string;publicOrigin?:string;allowLoopbackAliases?:boolean;lanOrigins?:string[]}={}){
+export function createStaffPlatform(db:DatabaseSync,options:{setupKey?:string;publicOrigin?:string;allowLoopbackAliases?:boolean;lanOrigins?:string[];demo?:boolean}={}){
  db.exec(readFileSync(new URL('./staff-schema.sql',import.meta.url),'utf8'));
  const streams=new Map<string,{member:Row;res:ServerResponse;token:string}>();
  const typing=new Map<string,{conversation:string;member:string;until:number}>();
@@ -259,8 +260,20 @@ export function createStaffPlatform(db:DatabaseSync,options:{setupKey?:string;pu
     requireThat(!req.headers.origin||req.headers.origin===origin,'This request must originate from the staff workspace.',403);
     requireThat(String(req.headers['content-type']??'').startsWith('application/json'),'Send a JSON request.',415);
    }
+   const hasHodTable=Boolean(get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='inst_department_heads'"));
+   const isMemberHod=(schoolId:string,memberId:string)=>hasHodTable&&Boolean(get('SELECT 1 FROM inst_department_heads WHERE school=? AND member_id=? AND active=1',schoolId,memberId));
    const token=cookie(req), actor=auth(token);
-   if(method==='GET'&&path.endsWith('/status'))return send(200,{authenticated:Boolean(actor),setupAvailable:Boolean(options.setupKey&&!get('SELECT 1 FROM staff_schools LIMIT 1'))});
+   if(method==='GET'&&path.endsWith('/status')){
+    const isHod=actor?isMemberHod(String(actor.school),String(actor.id)):false;
+    const effectiveRole=actor?(actor.role==='principal'?'principal':isHod?'hod':'teacher'):null;
+    return send(200,{
+     authenticated:Boolean(actor),
+     setupAvailable:Boolean(options.setupKey&&!get('SELECT 1 FROM staff_schools LIMIT 1')),
+     demoMode:Boolean(options.demo),
+     actor:actor?{id:actor.id,name:actor.name,role:actor.role,effectiveRole,email:actor.email,isHod}:null,
+     ...(options.demo?{demoAccounts:DEMO_ACCOUNTS.filter(a=>a.role==='principal'||a.role==='hod'||a.role==='teacher')}:{})
+    });
+   }
    if(method==='POST'&&path==='/staff/api/recover'){
     limit(String(req.socket.remoteAddress)+':staff-recover',8);
     const input=await json(req,16000), email=emails(input.email);
@@ -285,11 +298,19 @@ export function createStaffPlatform(db:DatabaseSync,options:{setupKey?:string;pu
     if(path.endsWith('/login')){
      const account=get('SELECT * FROM staff_users WHERE email=?',emails(input.email)), password=String(input.password??'');
      requireThat(password.length<=128&&account&&passwordMatches(password,account.password),'Email or password is incorrect.',401);
-     const memberships=all("SELECT m.id,s.name FROM staff_members m JOIN staff_schools s ON s.id=m.school WHERE m.user=? AND m.status='active' ORDER BY s.name",account.id);
+     const memberships=all("SELECT m.id,m.school,m.role,s.name FROM staff_members m JOIN staff_schools s ON s.id=m.school WHERE m.user=? AND m.status='active' ORDER BY s.name",account.id);
      if(memberships.length>1&&!input.school)return send(200,{schools:memberships});
      const membership=input.school?memberships.find(m=>m.id===input.school):memberships[0];
      requireThat(membership,'No active school membership. Ask your principal to approve or reactivate access.',403);
-     session(res,membership.id);return send(200,{ok:true});
+     const intended=typeof input.intendedRole==='string'?input.intendedRole:'';
+     if(intended){
+      const hod=isMemberHod(String(membership.school),String(membership.id));
+      if(intended==='principal')requireThat(membership.role==='principal','This account does not have Principal access. Sign in from the matching workspace.',403);
+      else if(intended==='hod')requireThat(hod||membership.role==='principal','This account is not assigned as a Head of Department (HOD).',403);
+      else if(intended==='teacher')requireThat(membership.role==='teacher','This is a Principal account. Open the Principal workspace to sign in.',403);
+     }
+     if(token)run('DELETE FROM staff_sessions WHERE token=?',token);
+     session(res,membership.id);return send(200,{ok:true,role:membership.role,isHod:isMemberHod(String(membership.school),String(membership.id))});
     }
     const register=credentials(input);
     if(path.endsWith('/setup')){

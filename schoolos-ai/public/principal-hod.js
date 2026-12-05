@@ -1,4 +1,6 @@
 // ClassWeave Principal & HOD Institutional Workspace
+import { reviewDialog } from '/review-dialog.js';
+
 const instApi = async (path, body) => {
   const res = await fetch('/staff/api/inst/' + path, body ? {
     method: 'POST',
@@ -23,9 +25,9 @@ const coordApi = async (path, body) => {
 
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
 
-export async function mountInstitutionalWorkspace(root, { onSwitchToTeacher, onOpenStaffChat, onOpenHub, onOpenOperations, onOpenHome } = {}) {
+export async function mountInstitutionalWorkspace(root, { initialMode, onSwitchToTeacher, onOpenStaffChat, onOpenHub, onOpenOperations, onOpenHome, onSignOut } = {}) {
   let ctx = await instApi('context');
-  let mode = ctx.baseRole === 'principal' ? 'principal' : (ctx.hodDepartments?.length ? 'hod' : 'principal');
+  let mode = (initialMode === 'hod' && ctx.hodDepartments?.length) ? 'hod' : (ctx.baseRole === 'principal' ? 'principal' : (ctx.hodDepartments?.length ? 'hod' : 'principal'));
   let section = mode === 'principal' ? 'overview' : 'dept-overview';
   let statusMessage = '';
 
@@ -110,7 +112,7 @@ export async function mountInstitutionalWorkspace(root, { onSwitchToTeacher, onO
                     <div>${esc(r.description)}</div>
                     <small>By ${esc(r.requester_name)} · ${esc(r.department_name || 'Institution')} · Status: ${esc(r.status)}</small>
                   </div>
-                  <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">
+                  <div class="cw-actions-row cw-actions-tight">
                     ${['pending','under_review','hod_recommended','clarification_requested'].includes(r.status) ? (mode === 'principal' ? `<button class="cw-btn" data-inst-approve="${esc(r.id)}">Approve</button>
                     <button class="cw-btn secondary" data-inst-clarify="${esc(r.id)}">Clarify</button>
                     <button class="cw-btn warn" data-inst-reject="${esc(r.id)}">Reject</button>` : (r.status !== 'hod_recommended' ? `<button class="cw-btn" data-inst-recommend="${esc(r.id)}">Recommend for approval</button>` : '')) : ''}
@@ -130,7 +132,7 @@ export async function mountInstitutionalWorkspace(root, { onSwitchToTeacher, onO
                 <label>Code<input name="code" placeholder="MATH"></label>
                 <button class="cw-btn" type="submit">Create department</button>
               </form>
-              <hr style="border:none;border-top:1px solid var(--cw-border);margin:1rem 0;">
+              <hr class="cw-divider">
               <form class="cw-form" data-inst-form="appoint-hod">
                 <label>Department<select name="departmentId">${ctx.departments.filter(d => !d.archived).map(d => `<option value="${esc(d.id)}">${esc(d.name)}</option>`).join('')}</select></label>
                 <label>Appoint staff member<select name="memberId">${ctx.staffMembers.map(m => `<option value="${esc(m.id)}">${esc(m.name)} (${esc(m.role)})</option>`).join('')}</select></label>
@@ -148,7 +150,7 @@ export async function mountInstitutionalWorkspace(root, { onSwitchToTeacher, onO
                 <label>Deadline<input type="date" name="deadline"></label>
                 <button class="cw-btn" type="submit">Assign responsibility</button>
               </form>
-              <div class="cw-list" style="margin-top:1rem;">
+              <div class="cw-list cw-list-mt">
                 ${(delData.delegations || []).map(d => `
                   <div class="cw-item">
                     <div>
@@ -156,7 +158,7 @@ export async function mountInstitutionalWorkspace(root, { onSwitchToTeacher, onO
                       <div>${esc(d.instructions)}</div>
                       <small>Assignee: ${esc(d.assignee_name)} · Due: ${esc(d.deadline || 'Flexible')}</small>
                     </div>
-                    <div style="display:flex;gap:0.35rem;">
+                    <div class="cw-actions-row cw-actions-tight">
                       <button class="cw-btn secondary" data-del-action="acknowledge" data-del-id="${esc(d.id)}">Acknowledge</button>
                       <button class="cw-btn" data-del-action="complete" data-del-id="${esc(d.id)}">Complete</button>
                       <button class="cw-btn warn" data-del-action="escalate" data-del-id="${esc(d.id)}">Escalate</button>
@@ -170,22 +172,20 @@ export async function mountInstitutionalWorkspace(root, { onSwitchToTeacher, onO
         mainHtml = `
           <section class="cw-card">
             <h2>Evidence-Based Teacher Performance &amp; Workload</h2>
-            <p style="color:var(--cw-muted);font-size:0.875rem;">Calculated directly from stored attendance, leave, assignment, evaluation, and substitution records.</p>
+            <p class="cw-muted-note">Calculated directly from stored attendance, leave, assignment, evaluation, and substitution records.</p>
             <div class="cw-list">
               ${(perf.teachers || []).map(t => {
                 const evalPct = t.submissionsReceived > 0 ? Math.round((t.submissionsEvaluated / t.submissionsReceived) * 100) : 0;
                 return `
-                  <div class="cw-item" style="display:block;">
-                    <div style="display:flex;justify-content:space-between;align-items:center;">
+                  <div class="cw-item cw-item-block">
+                    <div class="cw-item-head">
                       <strong>${esc(t.name)} · ${esc(t.department)}</strong>
                       <span class="cw-badge">${esc(t.dataCompleteness === 'no_records_yet' ? 'No records yet' : 'Active records')}</span>
                     </div>
-                    <div style="font-size:0.85rem;color:var(--cw-muted);margin-top:0.25rem;">
+                    <div class="cw-item-meta">
                       Approved Leave: ${t.approvedLeaveCount} · Assignments: ${t.assignmentsPublished} · Evaluated: ${t.submissionsEvaluated}/${t.submissionsReceived} · Substitutions Covered: ${t.substitutionsCovered}
                     </div>
-                    <div class="cw-bar-track" title="Evaluation completion: ${evalPct}%">
-                      <div class="cw-bar-fill" style="width:${evalPct}%"></div>
-                    </div>
+                    <progress class="cw-progress" value="${evalPct}" max="100" title="Evaluation completion: ${evalPct}%"></progress>
                   </div>`;
               }).join('') || '<p>No teacher records available in this scope.</p>'}
             </div>
@@ -205,7 +205,7 @@ export async function mountInstitutionalWorkspace(root, { onSwitchToTeacher, onO
                 ${mode === 'hod' ? `<label>Department<select name="departmentId" required>${ctx.hodDepartments.map(d => `<option value="${esc(d.department_id)}">${esc(d.department_name)}</option>`).join('')}</select></label>` : ''}
                 <button class="cw-btn" type="submit">Schedule event</button>
               </form>
-              <div class="cw-list" style="margin-top:1rem;">
+              <div class="cw-list cw-list-mt">
                 ${(ops.events || []).map(ev => `<div class="cw-item"><div><strong>${esc(ev.title)}</strong><div>${esc(ev.date)} · ${esc(ev.start_time)}–${esc(ev.end_time)}</div></div><span class="cw-badge">${esc(ev.status)}</span></div>`).join('') || '<p>No scheduled events.</p>'}
               </div>
             </section>
@@ -216,7 +216,7 @@ export async function mountInstitutionalWorkspace(root, { onSwitchToTeacher, onO
                 <label>Date<input type="date" name="date" required></label>
                 <button class="cw-btn" type="submit">Analyze Downstream Impact</button>
               </form>
-              <div id="cw-impact-out" style="margin-top:0.75rem;font-size:0.875rem;color:var(--cw-muted);"></div>
+              <div id="cw-impact-out" class="cw-coord-out"></div>
             </section>
             <section class="cw-card">
               <h2>Cross-Teacher Deadline &amp; Commitment Check</h2>
@@ -226,7 +226,7 @@ export async function mountInstitutionalWorkspace(root, { onSwitchToTeacher, onO
                 <label>Proposed date<input type="date" name="date" required></label>
                 <button class="cw-btn secondary" type="submit">Check Student Commitments</button>
               </form>
-              <div id="cw-commit-out" style="margin-top:0.75rem;font-size:0.875rem;color:var(--cw-muted);"></div>
+              <div id="cw-commit-out" class="cw-coord-out"></div>
             </section>
             <section class="cw-card">
               <h2>Coordination runs</h2>
@@ -259,14 +259,14 @@ export async function mountInstitutionalWorkspace(root, { onSwitchToTeacher, onO
           <section class="cw-card">
             <h2>${esc(navItems.find(([k]) => k === section)?.[1] || 'Workspace')}</h2>
             <p>Use the contextual controls to coordinate with staff, review Universal Data Hub records, or manage departmental workflows.</p>
-            <div style="display:flex;gap:0.5rem;flex-wrap:wrap;margin-top:0.75rem;">
+            <div class="cw-actions-row cw-actions-mt">
               ${onOpenStaffChat ? '<button class="cw-btn" data-cw-open-chat>Open Staff Communication</button>' : ''}
               ${onOpenHub ? '<button class="cw-btn secondary" data-cw-open-hub>Open Universal Data Hub</button>' : ''}
             </div>
           </section>`;
       }
     } catch (err) {
-      mainHtml = `<div class="cw-card"><p style="color:var(--cw-warn);">${esc(err.message)}</p></div>`;
+      mainHtml = `<div class="cw-card"><p class="cw-warn-text">${esc(err.message)}</p></div>`;
     }
 
     root.innerHTML = `
@@ -276,17 +276,18 @@ export async function mountInstitutionalWorkspace(root, { onSwitchToTeacher, onO
             <h1>ClassWeave</h1>
             <span class="cw-role">${mode === 'principal' ? 'Principal workspace' : 'Department workspace'} · ${esc(ctx.name)}</span>
           </div>
-          <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
+          <div class="cw-actions-row">
             ${onOpenHome ? '<button class="cw-btn secondary" data-cw-home>School home</button>' : ''}
             ${mode === 'principal' && onOpenOperations ? '<button class="cw-btn secondary" data-cw-ops="workflows">Workflow activity</button>' : ''}
             ${ctx.hodDepartments?.length && onSwitchToTeacher ? '<button class="cw-btn secondary" data-cw-switch-teacher>Switch to Teacher Workspace</button>' : ''}
             ${ctx.baseRole === 'principal' && ctx.hodDepartments?.length ? `<button class="cw-btn secondary" data-cw-toggle-mode>${mode === 'principal' ? 'HOD View' : 'Principal View'}</button>` : ''}
+            ${onSignOut ? '<button class="cw-btn quiet" data-cw-signout>Sign out</button>' : ''}
           </div>
         </header>
         <nav class="cw-nav" aria-label="Institutional navigation">
           ${navItems.map(([k, label]) => `<button type="button" data-cw-sec="${k}" ${section === k ? 'aria-current="page"' : ''}>${esc(label)}</button>`).join('')}
         </nav>
-        ${statusMessage ? `<div style="max-width:1280px;margin:0.75rem auto 0;padding:0 1.5rem;"><div class="cw-badge">${esc(statusMessage)}</div></div>` : ''}
+        ${statusMessage ? `<div class="cw-status-wrap"><div class="cw-badge">${esc(statusMessage)}</div></div>` : ''}
         <main class="cw-main">${mainHtml}</main>
       </div>`;
   };
@@ -301,15 +302,28 @@ export async function mountInstitutionalWorkspace(root, { onSwitchToTeacher, onO
     if ('cwSwitchTeacher' in t.dataset && onSwitchToTeacher) onSwitchToTeacher();
     if ('cwOpenChat' in t.dataset && onOpenStaffChat) onOpenStaffChat();
     if ('cwOpenHub' in t.dataset && onOpenHub) onOpenHub();
+    if ('cwSignout' in t.dataset && onSignOut) { await onSignOut(); return; }
     if ('cwToggleMode' in t.dataset) {
       mode = mode === 'principal' ? 'hod' : 'principal';
       section = mode === 'principal' ? 'overview' : 'dept-overview';
       await render();
     }
-    if (t.dataset.instRecommend) { await instApi('approvals', { action: 'hod_recommend', requestId: t.dataset.instRecommend }); statusMessage = 'Recommendation sent to the principal.'; await render(); }
-    if (t.dataset.instApprove) { await instApi('approvals', { action: 'approve', requestId: t.dataset.instApprove }); statusMessage = 'Request approved.'; await render(); }
+    if (t.dataset.instRecommend) {
+      const choice = await reviewDialog({ title: 'Forward HOD Recommendation', badge: 'Workflow Review', details: ['Send your department recommendation to the Principal for final approval.'], confirm: 'Send recommendation' });
+      if (choice !== 'accept') return;
+      await instApi('approvals', { action: 'hod_recommend', requestId: t.dataset.instRecommend }); statusMessage = 'Recommendation sent to the principal.'; await render();
+    }
+    if (t.dataset.instApprove) {
+      const choice = await reviewDialog({ title: 'Approve Institutional Request', badge: 'Authorization Required', details: ['Confirming this approval updates the official school record and notifies the requester.'], confirm: 'Approve request' });
+      if (choice !== 'accept') return;
+      await instApi('approvals', { action: 'approve', requestId: t.dataset.instApprove }); statusMessage = 'Request approved.'; await render();
+    }
     if (t.dataset.instClarify) { await instApi('approvals', { action: 'clarify', requestId: t.dataset.instClarify }); statusMessage = 'Clarification requested.'; await render(); }
-    if (t.dataset.instReject) { await instApi('approvals', { action: 'reject', requestId: t.dataset.instReject }); statusMessage = 'Request rejected.'; await render(); }
+    if (t.dataset.instReject) {
+      const choice = await reviewDialog({ title: 'Reject Institutional Request', badge: 'Authorization Required', details: ['Are you sure you want to reject this request? The requester will be notified.'], confirm: 'Confirm rejection' });
+      if (choice !== 'accept') return;
+      await instApi('approvals', { action: 'reject', requestId: t.dataset.instReject }); statusMessage = 'Request rejected.'; await render();
+    }
     if (t.dataset.delAction && t.dataset.delId) {
       await instApi('delegations', { action: t.dataset.delAction, delegationId: t.dataset.delId });
       statusMessage = 'Delegation updated.';
@@ -339,10 +353,22 @@ export async function mountInstitutionalWorkspace(root, { onSwitchToTeacher, onO
         const out = root.querySelector('#cw-impact-out');
         const rep = await coordApi(`impact?type=teacher&id=${encodeURIComponent(fd.get('teacherId'))}&date=${encodeURIComponent(fd.get('date'))}`);
         if (out) out.innerHTML = `<strong>Direct impacts:</strong> ${rep.directImpacts.length} · <strong>Affected students:</strong> ${rep.affectedStudentsCount}<br>${rep.verifiedConstraints.map(esc).join('<br>') || 'No direct conflicts.'}`;
+        await reviewDialog({
+          title: 'Coordination Agent · Impact Analysis',
+          badge: 'AI Agent Result',
+          details: [`Direct impacts: ${rep.directImpacts.length} · Affected students: ${rep.affectedStudentsCount}`],
+          items: rep.verifiedConstraints.length ? rep.verifiedConstraints : ['No direct scheduling conflicts detected.']
+        });
       } else if (cForm.dataset.coordForm === 'commitment-check') {
         const out = root.querySelector('#cw-commit-out');
         const rep = await coordApi(`commitments?class=${encodeURIComponent(fd.get('className'))}&section=${encodeURIComponent(fd.get('section') || '')}&date=${encodeURIComponent(fd.get('date'))}`);
         if (out) out.innerHTML = `<strong>Congestion:</strong> ${esc(rep.congestionLevel)}<br>Recommended alternatives: ${rep.recommendedAlternatives.map(a => `${esc(a.date)} (${a.existingCount})`).join(', ')}`;
+        await reviewDialog({
+          title: 'Coordination Agent · Workload Check',
+          badge: 'AI Agent Result',
+          details: [`Congestion level: ${rep.congestionLevel}`],
+          items: rep.recommendedAlternatives.map(a => `${a.date} (${a.existingCount} scheduled activities)`)
+        });
       }
       return;
     }

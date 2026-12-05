@@ -6,6 +6,7 @@ import {familyPage} from '/family.js';
 import {renderSignIn} from '/sign-in.js';
 const $=s=>document.querySelector(s);
 const parentEntry=location.pathname==='/parent/';
+if(parentEntry)document.title='Parent sign-in | ClassWeave';
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const paths={home:'M3 11l9-8 9 8v9H3z M9 20v-7h6v7',case:'M4 6h6l2 2h8v12H4z M8 12h8m-8 4h6',calendar:'M4 6h16v14H4z M4 10h16M8 3v5m8-5v5',people:'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8z M4 21v-2a8 5 0 0 1 16 0v2',heart:'M20 5a5 5 0 0 0-8 2 5 5 0 0 0-8-2c-4 4 0 8 8 15 8-7 12-11 8-15z',clock:'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z M12 6v6l4 2',plus:'M12 5v14M5 12h14',check:'M5 12l4 4L19 6',open:'M8 5l7 7-7 7',book:'M4 4h6l2 2 2-2h6v15h-6l-2 2-2-2H4z',school:'M3 20h18M5 20V10l7-6 7 6v10M9 20v-5h6v5M12 4V2',mail:'M3 5h18v14H3z M3 6l9 7 9-7'};
 Object.assign(paths,{

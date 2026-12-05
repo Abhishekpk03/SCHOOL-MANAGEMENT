@@ -70,9 +70,11 @@
 .teacher-operations .schedule-enter .schedule-period:nth-of-type(2) { animation-delay: 35ms; }
 .teacher-operations .schedule-enter .schedule-period:nth-of-type(3) { animation-delay: 70ms; }
 .classweave-task-pop {
-  position: fixed; z-index: 10; inset: auto clamp(.75rem, 3vw, 2rem) clamp(.75rem, 3vw, 2rem) auto;
-  width: min(27rem, calc(100vw - 1.5rem)); max-height: 70vh; overflow: auto;
-  padding: 1.35rem; border-radius: 1.1rem; border: 1px solid #b5cabc;
+  position: fixed; z-index: 10; inset: auto 1.25rem 1.25rem auto;
+  width: min(22rem, calc(100vw - 2.5rem)); max-height: 45vh; overflow: auto;
+  padding: 1rem 1.1rem; border-radius: .95rem; border: 1px solid #b5cabc;
+  background: #fffefa; box-shadow: 0 14px 40px #15332828;
+}
   background: #fffdf7; color: #213a30; box-shadow: 0 14px 55px #15332938;
   animation: teacher-enter 340ms cubic-bezier(.2,.7,.2,1) both;
 }

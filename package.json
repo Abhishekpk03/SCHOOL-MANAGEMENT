@@ -1,5 +1,6 @@
 {
   "scripts": {
+    "start": "npm --prefix schoolos-ai start",
     "demo": "npm --prefix schoolos-ai run demo",
     "build": "npm --prefix schoolos-ai run build",
     "test": "npm --prefix schoolos-ai test"
