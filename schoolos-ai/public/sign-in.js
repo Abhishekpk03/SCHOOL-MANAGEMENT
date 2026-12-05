@@ -240,7 +240,9 @@ export function renderSignIn(root, { api, icon, parentDemo, onSignIn }) {
     void submitSignIn();
   });
   try {
-    if (root.ownerDocument.defaultView?.sessionStorage.getItem(loginAccountKey) === 'parent') account.value = 'parent';
+    const browser = root.ownerDocument.defaultView;
+    const requested = new URLSearchParams(browser?.location?.search).get('account');
+    if (requested === 'parent' || browser?.sessionStorage.getItem(loginAccountKey) === 'parent') account.value = 'parent';
   } catch {
     // Leave the default account selected when browser storage is blocked.
   }
