@@ -1,5 +1,6 @@
 import {mountOperations} from '/staff/operations.js';
 import {mountHub} from '/staff/hub.js';
+import {mountInstitutionalWorkspace} from '/staff/principal-hod.js';
 const embedded=location.pathname==='/staff/panel';
 const teacherEntry=new URLSearchParams(location.search).get('role')==='teacher';
 if(embedded)document.body.classList.add('embedded');
@@ -23,6 +24,7 @@ let replyTo=null, editing=null, uploads=[], draft='', messages=[], before=null, 
 let cycle=false, again=false, lastTyping=0, dismissedTyping=0, recording=null, nonce=null, writeBusy=false, mounted=false;
 let messageDelay, noticeDelay, closeHub=null,closeOps=null;
 function showOps(section='dashboard',attachment=''){if(closeOps)return;if(closeHub){closeHub();closeHub=null;}mounted=false;events?.close();events=null;document.body.classList.remove('room-open');$('#app').innerHTML='<div id="ops" class="hub"></div>';closeOps=mountOperations($('#ops'),notice,section,attachment);}
+async function showInstitutional(){if(closeOps){closeOps();closeOps=null;}if(closeHub){closeHub();closeHub=null;}mounted=false;events?.close();events=null;document.body.classList.remove('room-open');$('#app').innerHTML='<div id="inst-ws"></div>';await mountInstitutionalWorkspace($('#inst-ws'),{onSwitchToTeacher:()=>showOps(),onOpenStaffChat:()=>connect(),onOpenHub:()=>showHub()});}
 function showHub(section='intake'){
  if(closeHub)return;mounted=false;events?.close();events=null;document.body.classList.remove('room-open');
  $('#app').innerHTML='<div id="hub" class="hub"></div>';
@@ -360,6 +362,7 @@ document.addEventListener('click',async event=>{
   if('workspaceHome'in d||'hubHome'in d){await showHome();return;}
   if('homeSignout'in d){await api('logout',{});closeOps?.();closeOps=null;model=null;clearRoom();mode='login';loginScreen();return;}
   if('openOps'in d){showOps();return;}
+  if('openInstitutional'in d){await showInstitutional();return;}
   if('togglePassword'in d){
    const password=control.form.elements.password;
    password.type=password.type==='password'?'text':'password';

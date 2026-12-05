@@ -1,4 +1,6 @@
 import {createOperations} from './operations.ts';
+import {createInstitutional} from './institutional.ts';
+import {createCoordination} from './coordination.ts';
 import {createHub} from './hub.ts';
 import {createStaffPlatform} from './staff.ts';
 import {createServer, type IncomingMessage} from 'node:http';
@@ -42,6 +44,8 @@ if(process.env.BIND_HOST&&process.env.BIND_HOST!=='127.0.0.1'&&!staffOrigin&&!la
 const staffPlatform=createStaffPlatform(db,{setupKey:process.env.STAFF_SETUP_KEY,publicOrigin:staffOrigin,allowLoopbackAliases:process.env.STAFF_LOOPBACK_TEST==='1',lanOrigins});
 const hub=createHub(db,staffPlatform,{hosts:(process.env.HUB_SOURCE_HOSTS??'').split(',').map(host=>host.trim().toLowerCase()).filter(Boolean)});
 const operations=createOperations(db,staffPlatform,{school:process.env.SCHOOL_AGENT_SCHOOL_ID,token:process.env.SCHOOL_AGENT_TOKEN,maxPeriods:Number(process.env.SCHOOL_MAX_PERIODS)||8,reasoner:model});
+const institutional=createInstitutional(db,staffPlatform,{school:process.env.SCHOOL_AGENT_SCHOOL_ID,token:process.env.SCHOOL_AGENT_TOKEN});
+const coordination=createCoordination(db,staffPlatform,{school:process.env.SCHOOL_AGENT_SCHOOL_ID,token:process.env.SCHOOL_AGENT_TOKEN});
 setInterval(()=>{try{operations.tick();}catch{console.error('School operation retry scheduled.');}},3500).unref();
 setInterval(()=>{void hub.step().catch(()=>console.error('Data Hub worker temporarily unavailable.'));},1200).unref();
 if(demo)setInterval(()=>{void runtime.step().catch(()=>console.error('Agent queue temporarily unavailable.'));},850).unref();
@@ -74,13 +78,15 @@ async function routeAssistant(question:string){
  return Object.hasOwn(guidedIntents,key)?guidedIntents[key as keyof typeof guidedIntents]:null;
  }catch{return null;}
 }
-const staticFiles:Record<string,[string,string]>={'/student/':['student.html','text/html'],'/student/ui.js':['student.js','text/javascript'],'/staff/operations.js':['operations.js','text/javascript'],'/staff/operations.css':['operations.css','text/css'],'/staff/panel':['staff.html','text/html'],'/staff':['staff.html','text/html'],'/staff/':['staff.html','text/html'],'/staff/ui.js':['staff.js','text/javascript'],'/staff/hub.js':['hub.js','text/javascript'],'/staff/hub.css':['hub.css','text/css'],'/staff/ui.css':['staff.css','text/css'],'/':['index.html','text/html'],'/app.js':['app.js','text/javascript'],'/school.js':['school.js','text/javascript'],'/agents.js':['agents.js','text/javascript'],'/style.css':['style.css','text/css'],'/campus.svg':['campus.svg','image/svg+xml']};
+const staticFiles:Record<string,[string,string]>={'/student/':['student.html','text/html'],'/student/ui.js':['student.js','text/javascript'],'/staff/operations.js':['operations.js','text/javascript'],'/staff/operations.css':['operations.css','text/css'],'/staff/principal-hod.js':['principal-hod.js','text/javascript'],'/staff/principal-hod.css':['principal-hod.css','text/css'],'/staff/panel':['staff.html','text/html'],'/staff':['staff.html','text/html'],'/staff/':['staff.html','text/html'],'/staff/ui.js':['staff.js','text/javascript'],'/staff/hub.js':['hub.js','text/javascript'],'/staff/hub.css':['hub.css','text/css'],'/staff/ui.css':['staff.css','text/css'],'/':['index.html','text/html'],'/app.js':['app.js','text/javascript'],'/school.js':['school.js','text/javascript'],'/agents.js':['agents.js','text/javascript'],'/style.css':['style.css','text/css'],'/campus.svg':['campus.svg','image/svg+xml']};
 createServer(async(req,res)=>{
  const send=(status:number,data:unknown)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(data));};
  try{
  const url=new URL(req.url??'/','http://localhost');
  if(lanOrigins.length&&!staffOrigin&&!isPrivateIPv4(req.socket.remoteAddress??''))return send(403,{error:'Private network access only.'});
  if(url.pathname.startsWith('/agent/v1/')&&!staffOrigin&&!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress??''))return send(403,{error:'Use HTTPS for non-local agent connections.'});
+ if(url.pathname.startsWith('/staff/api/coord/')||url.pathname.startsWith('/agent/v1/coord/')){if(await coordination.handle(req,res,url))return;}
+ if(url.pathname.startsWith('/staff/api/inst/')||url.pathname.startsWith('/agent/v1/inst/')||url.pathname.startsWith('/parent/v1/')){if(await institutional.handle(req,res,url))return;}
  if(url.pathname.startsWith('/staff/api/ops/')||url.pathname.startsWith('/agent/v1/')||url.pathname.startsWith('/student/api/')){await operations.handle(req,res,url);return;}
  if(url.pathname.startsWith('/staff/api/hub/')){await hub.handle(req,res,url);return;}
  if(url.pathname.startsWith('/staff/api/')&&await staffPlatform.handle(req,res,url))return;
