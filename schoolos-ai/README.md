@@ -80,7 +80,7 @@ Sign in as Coordinator or Principal and open **Agent activity**. Existing attend
 
 ### Gemini setup
 
-Set the server process environment variable `GEMINI_API_KEY` to your Google Gemini API key, then restart with `npm start`. Optionally set `GEMINI_MODEL` to change the default model, `gemini-3.5-flash-lite`. Keep the key in server-side configuration. The existing Copilot provider configuration remains independent.
+Copy `.env.example` to `.env` beside `package.json` if the file does not exist. Set `GEMINI_API_KEY` in `.env` and restart with `npm start`. An existing process environment variable takes precedence over the file. Optionally set `GEMINI_MODEL` to change the default model, `gemini-3.5-flash-lite`. Keep the key in server-side configuration. The existing Copilot provider configuration remains independent.
 
 Gemini receives a normalized event type and role-scoped evidence reduced to counts, booleans and statuses. The Parent Assistant sends only keywords from its school vocabulary and answers from the selected child's authorized records. An absent key, unavailable API or invalid structured response activates a labelled deterministic fallback.
 
