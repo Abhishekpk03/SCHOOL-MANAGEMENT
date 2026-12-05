@@ -1,6 +1,8 @@
 {
   "scripts": {
-    "demo": "npm --prefix schoolos-ai run demo"
+    "demo": "npm --prefix schoolos-ai run demo",
+    "build": "npm --prefix schoolos-ai run build",
+    "test": "npm --prefix schoolos-ai test"
   },
   "dependencies": {
     "@google/genai": "^3.7.0",
