@@ -206,3 +206,8 @@
     transition: none;
   }
 }
+
+.cw-role { color: var(--cw-muted); font-size: .875rem; }
+.cw-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-block: .75rem; }
+.cw-card { box-shadow: none; }
+.cw-brand { flex-wrap: wrap; }

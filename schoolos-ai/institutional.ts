@@ -464,22 +464,27 @@ export function createInstitutional(
           send(res, 403, { error: 'Approval review permission required.' });
           return true;
         }
+        const schoolWide = session.role === 'principal';
+        const departmentIds = hodDepts.map(department => department.department_id);
+        const departmentNames = hodDepts.map(department => department.department_name);
         const requests = db.prepare(
           `SELECT r.*, m.name AS requester_name, d.name AS department_name
            FROM inst_requests r
            JOIN staff_members m ON m.id = r.requester_member
            LEFT JOIN inst_departments d ON d.id = r.department_id
-           WHERE r.school=? ORDER BY r.created DESC LIMIT 100`
-        ).all(session.school);
+           WHERE r.school=? AND (?=1 OR r.requester_member=? OR r.department_id IN (SELECT value FROM json_each(?)))
+           ORDER BY r.created DESC LIMIT 100`
+        ).all(session.school, Number(schoolWide), session.member, JSON.stringify(departmentIds));
         const leaves = db.prepare(
           `SELECT l.*, t.name AS teacher_name, t.department AS department_name
            FROM ops_leave l
            LEFT JOIN hub_teachers t ON t.school = l.school AND t.identifier = l.teacher
-           WHERE l.school=? ORDER BY l.created DESC LIMIT 100`
-        ).all(session.school);
-        const proposals = db.prepare(
+           WHERE l.school=? AND (?=1 OR t.department IN (SELECT value FROM json_each(?)))
+           ORDER BY l.created DESC LIMIT 100`
+        ).all(session.school, Number(schoolWide), JSON.stringify(departmentNames));
+        const proposals = schoolWide ? db.prepare(
           'SELECT * FROM ops_proposals WHERE school=? ORDER BY created DESC LIMIT 100'
-        ).all(session.school);
+        ).all(session.school) : [];
         send(res, 200, { requests, leaves, proposals });
         return true;
       }
@@ -511,7 +516,9 @@ export function createInstitutional(
         const existing = db.prepare('SELECT * FROM inst_requests WHERE id=? AND school=?').get(requestId, session.school) as Record<string, unknown> | undefined;
         if (!existing) { send(res, 404, { error: 'Approval request not found.' }); return true; }
 
-        if (!hasPermission(session.school, session.member, session.role, 'leave_approve')) {
+        const department = typeof existing.department_id === 'string' ? existing.department_id : undefined;
+        const canRecommend = action === 'hod_recommend' && department && hodDepts.some(head => head.department_id === department);
+        if (!canRecommend && (action === 'hod_recommend' || !hasPermission(session.school, session.member, session.role, 'leave_approve', department))) {
           send(res, 403, { error: 'Approval authority required.' });
           return true;
         }
@@ -528,6 +535,11 @@ export function createInstitutional(
         const nextStatus = statusMap[action];
         if (!nextStatus) { send(res, 400, { error: 'Unsupported approval action.' }); return true; }
 
+        if (!['pending', 'under_review', 'hod_recommended', 'clarification_requested'].includes(String(existing.status))) {
+          send(res, 409, { error: 'This request no longer needs a decision.' });
+          return true;
+        }
+        if (existing.status === nextStatus) { send(res, 200, { id: requestId, status: nextStatus }); return true; }
         db.prepare('UPDATE inst_requests SET status=?, reviewer_member=?, decision_note=?, version=version+1, updated=? WHERE id=? AND school=?')
           .run(nextStatus, session.member, String(body.note || ''), ts, requestId, session.school);
         db.prepare('INSERT INTO inst_approval_history(id,school,request_id,request_source,actor_member,action,note,previous_status,new_status,created) VALUES(?,?,?,?,?,?,?,?,?,?)')
@@ -540,10 +552,9 @@ export function createInstitutional(
 
       // 4. Multi-level Delegation & Escalation
       if (req.method === 'GET' && path === '/staff/api/inst/delegations') {
-        const scopeClause = session.role === 'principal' || hasPermission(session.school, session.member, session.role, 'work_delegation')
-          ? ''
-          : 'AND (d.assignee_member=? OR d.delegator_member=?)';
-        const params = scopeClause ? [session.school, session.member, session.member] : [session.school];
+        const scopeClause = session.role === 'principal' ? '' :
+          'AND (d.assignee_member=? OR d.delegator_member=? OR d.department_id IN (SELECT value FROM json_each(?)))';
+        const params = scopeClause ? [session.school, session.member, session.member, JSON.stringify(hodDepts.map(head => head.department_id))] : [session.school];
         const delegations = db.prepare(
           `SELECT d.*, m1.name AS delegator_name, m2.name AS assignee_name, dept.name AS department_name
            FROM inst_delegations d
@@ -564,6 +575,10 @@ export function createInstitutional(
 
         if (action === 'create') {
           const departmentId = body.departmentId ? String(body.departmentId) : undefined;
+          if (session.role !== 'principal' && (!departmentId || !hodDepts.some(head => head.department_id === departmentId))) {
+            send(res, 403, { error: 'Choose a department you lead.' });
+            return true;
+          }
           if (!hasPermission(session.school, session.member, session.role, 'work_delegation', departmentId)) {
             send(res, 403, { error: 'You do not have delegation authority for this scope.' });
             return true;
@@ -577,6 +592,13 @@ export function createInstitutional(
           }
           if (assigneeMember === session.member) {
             send(res, 400, { error: 'Circular delegation to yourself is not permitted.' });
+            return true;
+          }
+          const assignee = db.prepare(`SELECT m.id,d.name AS department FROM staff_members m
+            LEFT JOIN staff_departments d ON d.school=m.school AND d.id=m.department
+            WHERE m.id=? AND m.school=? AND m.status='active'`).get(assigneeMember,session.school);
+          if (!assignee || (session.role !== 'principal' && !hodDepts.some(head => head.department_id === departmentId && head.department_name === assignee.department))) {
+            send(res, 400, { error: 'Choose an active assignee in the authorized scope.' });
             return true;
           }
           const did = id();
@@ -601,6 +623,14 @@ export function createInstitutional(
         const existing = db.prepare('SELECT * FROM inst_delegations WHERE id=? AND school=?').get(delegationId, session.school) as Record<string, unknown> | undefined;
         if (!existing) { send(res, 404, { error: 'Delegation not found.' }); return true; }
 
+        if (session.role !== 'principal' && existing.assignee_member !== session.member && existing.delegator_member !== session.member) {
+          send(res, 403, { error: 'This delegation is assigned to another staff member.' });
+          return true;
+        }
+        if (['completed', 'closed'].includes(String(existing.status))) {
+          send(res, 409, { error: 'This delegation is already complete.' });
+          return true;
+        }
         const validTransitions: Record<string, string> = {
           acknowledge: 'acknowledged',
           review: 'under_review',
@@ -623,6 +653,7 @@ export function createInstitutional(
           db.prepare('INSERT INTO inst_escalation_history(id,school,entity_type,entity_id,from_member,reason,status,created) VALUES(?,?,?,?,?,?,?,?)')
             .run(id(), session.school, 'inst_delegations', delegationId, session.member, String(body.note || 'Escalated by assignee'), 'open', ts);
           emitEvent(session.school, session.member, 'DEPARTMENT_ISSUE_ESCALATED', delegationId, delegationId, { reason: body.note || '' });
+          notifyMember(session.school, String(existing.delegator_member), 'delegation-escalated', delegationId, 'A delegated task needs your attention.');
         } else if (action === 'complete') {
           emitEvent(session.school, session.member, 'DELEGATION_COMPLETED', delegationId, delegationId, { evidence: body.evidence || '' });
           notifyMember(session.school, String(existing.delegator_member), 'delegation-completed', delegationId, `Delegated task "${existing.title}" has been completed.`);
@@ -686,7 +717,9 @@ export function createInstitutional(
 
       // 6. School Operations: Events, Examinations, Resources
       if (req.method === 'GET' && path === '/staff/api/inst/operations') {
-        const events = db.prepare('SELECT * FROM inst_events_calendar WHERE school=? ORDER BY date ASC, start_time ASC LIMIT 100').all(session.school);
+        const events = db.prepare(`SELECT * FROM inst_events_calendar WHERE school=?
+          AND (?=1 OR department_id IS NULL OR department_id IN (SELECT value FROM json_each(?)))
+          ORDER BY date ASC, start_time ASC LIMIT 100`).all(session.school, Number(session.role === 'principal'), JSON.stringify(hodDepts.map(head => head.department_id)));
         const examinations = db.prepare('SELECT * FROM inst_examinations WHERE school=? ORDER BY start_date ASC LIMIT 50').all(session.school);
         const resources = db.prepare('SELECT * FROM inst_resources WHERE school=? ORDER BY name ASC').all(session.school);
         const bookings = db.prepare(
@@ -704,20 +737,35 @@ export function createInstitutional(
         const ts = now();
 
         if (kind === 'event') {
+          const departmentId = String(body.departmentId || '');
+          const title = String(body.title || '').trim();
+          const date = String(body.date || '');
+          if (session.role !== 'principal' && !hodDepts.some(head => head.department_id === departmentId)) {
+            send(res, 403, { error: 'Choose a department you lead.' });
+            return true;
+          }
+          if (!title || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+            send(res, 400, { error: 'Enter an event title and date.' });
+            return true;
+          }
           const eid = id();
           db.prepare(
-            'INSERT INTO inst_events_calendar(id,school,kind,title,agenda,department_id,location,date,start_time,end_time,participants,organizer_member,status,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,"scheduled",?,?)'
+            'INSERT INTO inst_events_calendar(id,school,kind,title,agenda,department_id,location,date,start_time,end_time,participants,organizer_member,status,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
           ).run(
-            eid, session.school, String(body.eventKind || 'staff_meeting'), String(body.title || ''),
-            String(body.agenda || ''), body.departmentId ? String(body.departmentId) : null,
-            String(body.location || ''), String(body.date || ''), String(body.startTime || '09:00'),
-            String(body.endTime || '10:00'), JSON.stringify(body.participants ?? []), session.member, ts, ts
+            eid, session.school, String(body.eventKind || 'staff_meeting'), title,
+            String(body.agenda || ''), departmentId || null,
+            String(body.location || ''), date, String(body.startTime || '09:00'),
+            String(body.endTime || '10:00'), JSON.stringify(body.participants ?? []), session.member, 'scheduled', ts, ts
           );
           send(res, 201, { id: eid });
           return true;
         }
 
         if (kind === 'resource_booking') {
+          if (session.role !== 'principal') {
+            send(res, 403, { error: 'Resource bookings require principal access.' });
+            return true;
+          }
           const resourceId = String(body.resourceId || '');
           const date = String(body.date || '');
           const startTime = String(body.startTime || '');

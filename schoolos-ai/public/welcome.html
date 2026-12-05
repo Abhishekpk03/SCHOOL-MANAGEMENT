@@ -1,35 +1,38 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>ClassWeave | School workspace</title>
-  <style>
-    * { box-sizing: border-box; }
-    body { margin: 0; background: #f8f6ef; color: #253730; font: 1rem/1.6 system-ui, sans-serif; }
-    header, main { width: min(100% - 2.5rem, 58rem); margin-inline: auto; }
-    header { padding-block: 1.5rem; border-bottom: 1px solid #ced8ca; font-weight: 700; }
-    main { padding-block: clamp(2.5rem, 9vw, 7rem); }
-    h1 { font: 500 clamp(2.8rem, 8vw, 5.5rem)/1.02 Georgia, serif; letter-spacing: -.045em; margin: 0; }
-    main > p { max-width: 37rem; margin: 1.2rem 0 2.5rem; color: #43574e; }
-    nav { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: 1rem; }
-    nav a { display: block; padding: 1.35rem; border: 1px solid #ccd8cc; border-radius: 1rem; background: #fffefa; color: #253730; text-decoration: none; }
-    nav a:hover { background: #ebf1e7; }
-    nav a:focus-visible { outline: 3px solid #4c6950; outline-offset: 3px; }
-    strong, span { display: block; }
-    span { margin-top: .4rem; color: #43574e; }
-  </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in | ClassWeave</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #f6f5ef; color: #20342d; font: 1rem/1.5 system-ui, sans-serif; }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); max-width: 55rem; margin: clamp(2rem, 10vh, 7rem) auto 2rem; width: calc(100% - 2rem); border: 1px solid #d7ded5; border-radius: 12px; overflow: hidden; background: #fff; }
+  header { background: #203c32; color: #fff; padding: clamp(1.5rem, 5vw, 3rem); }
+  header > p { margin: 0 0 3rem; font-weight: 650; }
+  h1 { margin: 0; font: 400 clamp(2.4rem, 6vw, 4.2rem)/1.03 Georgia, serif; letter-spacing: -.045em; }
+  section { padding: clamp(1.25rem, 4vw, 2.5rem); }
+  h2 { margin: 0 0 1rem; font-size: 1.125rem; }
+  nav a { display: block; color: inherit; text-decoration: none; border-top: 1px solid #e1e5de; padding: .78rem .5rem; }
+  nav a:hover { background: #eef3ee; }
+  nav a:focus-visible { outline: 2px solid #2f6352; outline-offset: -2px; }
+  nav strong, nav span { display: block; }
+  nav span { color: #4d6056; font-size: .875rem; }
+  @media (max-width: 640px) { main { grid-template-columns: 1fr; } header > p { margin-bottom: 1rem; } }
+</style>
 </head>
 <body>
-  <header>ClassWeave</header>
-  <main>
-    <h1>Your school workspace</h1>
-    <p>Choose how you use ClassWeave to open the right workspace.</p>
-    <nav aria-label="Choose your school role">
-      <a href="/staff/?role=teacher"><strong>Teacher</strong><span>Open your classes, schedule, and personal workspace.</span></a>
-      <a href="/staff/?role=principal"><strong>Principal</strong><span>Manage school records, staff requests, and approvals.</span></a>
-      <a href="/student/"><strong>Student</strong><span>View your assignments, timetable, and feedback.</span></a>
+<main>
+  <header><p>ClassWeave</p><h1>Sign in to your school.</h1></header>
+  <section>
+    <h2>Choose your workspace</h2>
+    <nav aria-label="School workspaces">
+      <a href="/staff/?role=principal"><strong>Principal or department head</strong><span>Approvals, delegation and school records</span></a>
+      <a href="/staff/?role=teacher"><strong>Teacher</strong><span>Classes, attendance and assignments</span></a>
+      <a href="/student/"><strong>Student</strong><span>Coursework, timetable and study planner</span></a>
+      <!-- demo-workspace -->
     </nav>
-  </main>
+  </section>
+</main>
 </body>
 </html>

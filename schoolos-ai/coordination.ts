@@ -453,6 +453,10 @@ export function createCoordination(
       } else {
         const session = staffPlatform.session(req);
         if (!session) { send(res, 401, { error: 'Authentication required.' }); return true; }
+        if (session.role !== 'principal') {
+          send(res, 403, { error: 'School-wide coordination requires principal access.' });
+          return true;
+        }
         school = session.school;
         actorMember = session.member;
         actorRole = session.role;

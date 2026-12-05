@@ -13,7 +13,7 @@ npm ci
 npm start
 ```
 
-The default role chooser is [ClassWeave](http://127.0.0.1:4317). To enable SchoolPulse sample accounts and the Parent Portal, set `DEMO_MODE=true` and point `SCHOOLOS_DB` at a fresh test database before starting. Use the Staff and Student links to open the ClassWeave workspaces on the same server. For initial staff setup, set a local `STAFF_SETUP_KEY` before starting. The SchoolPulse parent sample records are separate from ClassWeave data imported through the Data Hub.
+The default role chooser is [ClassWeave](http://127.0.0.1:4317). To enable SchoolPulse sample accounts and the Parent Portal, set `DEMO_MODE=true` and point `SCHOOLOS_DB` at a fresh test database before starting. Use the role chooser for ClassWeave staff or student sign-in. Choose Parent or practice sign-in for the isolated SchoolPulse sample records. For initial staff setup, set a local `STAFF_SETUP_KEY` before starting. The SchoolPulse parent sample records are separate from ClassWeave data imported through the Data Hub.
 
 | Development account | Mobile or password | Verification code |
 |---|---|---|

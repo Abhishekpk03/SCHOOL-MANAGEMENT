@@ -97,6 +97,18 @@ test('Phase 6 student workspace, personal intelligence, and agent workflows',{ti
   await expect(teacher1(op+'verify-recovery',{id:recRow.id}));
   assert.ok((await expect(s1(st+'workspace'))).recoveryProgress[0].teacher_verified);
 
+  config.school='';
+  const localPlan=await expect(s1(st+'command',{request:'Request a recovery plan'}));
+  assert.match(localPlan.message,/ready to review/);
+  assert.equal((await expect(s1(st+'command',{request:'Request a recovery plan'}))).id,localPlan.id);
+  const proposed=(await expect(s1(st+'workspace'))).plans.find((row:any)=>row.id===localPlan.id);
+  assert.equal(proposed.status,'proposed');
+  assert.match(proposed.summary,/Local plan/);
+  await expect(s2(st+'review-plan',{id:localPlan.id,action:'accept'}),404);
+  await expect(s1(st+'review-plan',{id:localPlan.id,action:'accept'}));
+  assert.ok((await expect(s1(st+'workspace'))).tasks.some((row:any)=>row.title===proposed.tasks[0]));
+  config.school=ws0.schoolId;
+
   // 4. General academic question with attachment + teacher reply + follow-up
   const att={name:'q.txt',data:Buffer.from('Question attachment').toString('base64')};
   const q=await expect(s1(st+'question',{teacher:'T1',subject:'Math',question:'Can you explain step 2?',file:att}));

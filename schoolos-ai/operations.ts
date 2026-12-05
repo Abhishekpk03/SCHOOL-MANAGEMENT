@@ -1195,14 +1195,30 @@ export function createOperations(db:DatabaseSync,access:Access,config:Config={})
   const evidence=planEvidence(a.school,a.id,kind);
   check(evidence.length,'No relevant academic records are available for this plan.');
   const packed=JSON.stringify(evidence);
-  const active=get("SELECT id FROM ops_student_plans WHERE school=? AND student=? AND kind=? AND evidence=? AND status IN ('requested','proposed')",a.school,a.id,kind,packed);
-  const id=active?.id??uuid();
+  const active=get("SELECT id,status FROM ops_student_plans WHERE school=? AND student=? AND kind=? AND evidence=? AND status IN ('requested','proposed')",a.school,a.id,kind,packed);
+  const id=active?.id??uuid(), stamp=now();
+  const external=config.school===a.school&&Boolean(config.token);
   if(!active){
-   const stamp=now();
    run("INSERT INTO ops_student_plans VALUES (?,?,?,?,'requested',?,NULL,NULL,?,?)",id,a.school,a.id,kind,packed,stamp,stamp);
    ev(a,'STUDENT_PLAN_REQUESTED',id,{kind});
   }
-  return {id,page:'Study Planner',message:'Plan requested. A proposal will appear here when the external service responds.'};
+  if(!external&&active?.status!=='proposed'){
+   const ranked=kind==='performance'
+    ?evidence.filter(row=>Number(row.total)>0).sort((x,y)=>Number(x.score)/Number(x.total)-Number(y.score)/Number(y.total))
+    :kind==='revision'?evidence.filter(row=>(row.due??row.date)>=today(a.school)).sort((x,y)=>String(x.due??x.date).localeCompare(String(y.due??y.date)))
+    :evidence.slice().reverse();
+   const tasks=[...new Set(ranked.map(row=>kind==='performance'
+    ?'Review mistakes from '+row.assessment+' ('+row.subject+')'
+    :kind==='revision'?'Set aside time for '+row.title+' before '+(row.due??row.date)
+    :'Ask for the material from '+row.date+' · '+row.period
+   ).map(title=>title.slice(0,200)))].slice(0,5);
+   check(tasks.length,'No actionable academic records are available for this plan.');
+   const summary='Local plan based on your '+({performance:'recorded marks',revision:'upcoming assignments and exams',recovery:'recorded absences'}[kind as 'performance'|'revision'|'recovery'])+'. Review the tasks before adding them to your planner.';
+   run("UPDATE ops_student_plans SET summary=?,tasks=?,status='proposed',updated=? WHERE id=?",summary,JSON.stringify(tasks),stamp,id);
+   notices(a.school,null,a.id,'study-plan',id,'A study plan is ready for review.');
+   ev(a,'STUDY_PLAN_PROPOSED',id,{source:'local'});
+  }
+  return {id,page:'Study Planner',message:!external||active?.status==='proposed'?'A study plan is ready to review.':'Plan requested. A proposal will appear here when the school planning service responds.'};
  }
  function reviewPlan(a:Actor,input:Row){
   const plan=get('SELECT * FROM ops_student_plans WHERE school=? AND student=? AND id=?',a.school,a.id,clean(input.id));
