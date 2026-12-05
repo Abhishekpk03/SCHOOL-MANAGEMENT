@@ -1,3 +1,4 @@
+import {reviewDialog} from '/review-dialog.js';
 import {agentPage} from '/agents.js';
 import {schoolPages} from '/school.js';
 import {createParentPortal, encodeAttachment} from '/parent.js';
@@ -20,7 +21,7 @@ const icon=(key,size=19)=>'<svg width="'+size+'" height="'+size+'" viewBox="0 0 
 const roles={coordinator:'Coordinator',principal:'Principal',teacher:'Teacher · Rohan Shah',parent:'Parent'};
 const navs=[['overview','home','Overview'],['cases','case','Coverage cases'],['timetable','calendar','Timetable'],['staff','people','Staff & leave'],['support','heart','Student support']];
 let newCase=false;
-let agentData=null, agentRun=null, polling=false;
+let agentData=null, agentRun=null, polling=false, pendingReview=null;
 let csrf='', parentDemo=false, familyData=null, familyType='examination';
 let role=null,page='overview',workspace,selected=null,busy=false,tab='plan',student=null,chatOpen=false,chat=[];
 const school=()=>schoolPages(workspace,role,esc,pill,headline);
@@ -60,6 +61,7 @@ function navigation(){
  $('#top').innerHTML='<span class="top-label">Workspace <span>/</span> '+esc(modules.find(n=>n[0]===page)?.[2]||'Overview')+'</span><div class="top-right"><div class="search"><input id="search" type="search" placeholder="Search workspace" aria-label="Search workspace"><div id="search-results" hidden></div></div>'+button(icon('mail',17)+' '+workspace.actionCount,'data-page="updates" aria-label="Open updates"','quiet')+'<button class="user-chip" data-page="settings"><span class="avatar">'+esc(workspace.user.split(' ').map(s=>s[0]).join(''))+'</span><span>'+esc(workspace.user)+'<small>'+esc(roles[role])+'</small></span></button></div>';
 }
 function login(){
+ pendingReview=null;
   parentPortal.reset();
   role=null;workspace=null;agentData=null;agentRun=null;familyData=null;csrf='';
   shownDate=null;student=null;selected=null;chat=[];chatOpen=false;
@@ -144,6 +146,17 @@ async function refreshAgents(){
  polling=true;
  try{
  const next=await api('agents');
+ const finished=next.runs.find(run=>run.id===pendingReview&&['complete','failed'].includes(run.status));
+ if(page==='agents'&&staff()&&finished){
+  pendingReview=null;
+  agentRun=finished.id;
+  const findings=finished.findings.map(finding=>finding.summary+' · '+finding.mode);
+  void reviewDialog({
+   title:finished.status==='failed'?'Agent review needs attention':'Agent review complete',
+   details:[finished.error||finished.task],
+   items:findings
+  });
+ }
  if(page==='agents'&&staff()&&JSON.stringify(next)!==JSON.stringify(agentData)){
  agentData=next;
  const focus=document.activeElement;const focusId=focus?.dataset.agentRun, action=focus?.dataset.agentAction;
@@ -173,7 +186,7 @@ async function act(task,message){
  try{await task();await refresh();if(message)toast(message);}catch(error){if(error.status===401)login();toast(error.message);}
  finally{busy=false;$('#main').removeAttribute('aria-busy');}
 }
-document.addEventListener('click',event=>{
+document.addEventListener('click',async event=>{
  const control=event.target.closest('[data-page],[data-new],[data-tab],[data-approve],[data-action],[data-support],[data-student],[data-chat],[data-prompt],[data-logout],[data-leave],[data-signal],[data-case],[data-agent-run],[data-agent-action]');
  if(!control||busy)return;
  event.preventDefault();
@@ -184,7 +197,19 @@ document.addEventListener('click',event=>{
  }
  else if(d.student){student=d.student;page='students';render();}
  else if(d.agentRun){agentRun=d.agentRun;render();}
- else if(d.agentAction)act(async()=>{await api('agents',{action:d.agentAction,id:d.runId});agentData=null;},'Agent request recorded.');
+ else if(d.agentAction){
+  if(d.agentAction==='approve-communication'){
+   const run=agentData?.runs.find(item=>item.id===d.runId);
+   if(!run?.draft)return;
+   const choice=await reviewDialog({title:'Review agent message',details:[run.draft,'This records a dispatch in the demo.'],confirm:'Approve demo dispatch'});
+   if(choice!=='accept')return;
+  }
+  act(async()=>{
+   const result=await api('agents',{action:d.agentAction,id:d.runId});
+   if(result.runId){pendingReview=result.runId;agentRun=result.runId;}
+   agentData=null;
+  },'Agent request recorded.');
+ }
  else if(d.case){selected=d.case;page='cases';tab='plan';render();}
  else if('chat' in d){chatOpen=!chatOpen;assistant();if(chatOpen)$('#question')?.focus();}
  else if(d.prompt)ask(d.prompt);

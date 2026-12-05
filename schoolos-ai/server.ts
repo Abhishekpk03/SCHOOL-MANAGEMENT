@@ -100,7 +100,7 @@ async function routeAssistant(question:string){
  return Object.hasOwn(guidedIntents,key)?guidedIntents[key as keyof typeof guidedIntents]:null;
  }catch{return null;}
 }
-const staticFiles:Record<string,[string,string]>={'/student/':['student.html','text/html'],'/student/ui.js':['student.js','text/javascript'],'/staff/operations.js':['operations.js','text/javascript'],'/staff/operations.css':['operations.css','text/css'],'/staff/principal-hod.js':['principal-hod.js','text/javascript'],'/staff/principal-hod.css':['principal-hod.css','text/css'],'/staff/panel':['staff.html','text/html'],'/staff':['staff.html','text/html'],'/staff/':['staff.html','text/html'],'/staff/ui.js':['staff.js','text/javascript'],'/staff/hub.js':['hub.js','text/javascript'],'/staff/hub.css':['hub.css','text/css'],'/staff/ui.css':['staff.css','text/css'],'/':['index.html','text/html'],'/demo/':['index.html','text/html'],'/app.js':['app.js','text/javascript'],'/school.js':['school.js','text/javascript'],'/agents.js':['agents.js','text/javascript'],'/style.css':['style.css','text/css'],
+const staticFiles:Record<string,[string,string]>={'/review-dialog.js':['review-dialog.js','text/javascript'],'/review-dialog.css':['review-dialog.css','text/css'],'/student/':['student.html','text/html'],'/student/ui.js':['student.js','text/javascript'],'/staff/operations.js':['operations.js','text/javascript'],'/staff/operations.css':['operations.css','text/css'],'/staff/principal-hod.js':['principal-hod.js','text/javascript'],'/staff/principal-hod.css':['principal-hod.css','text/css'],'/staff/panel':['staff.html','text/html'],'/staff':['staff.html','text/html'],'/staff/':['staff.html','text/html'],'/staff/ui.js':['staff.js','text/javascript'],'/staff/hub.js':['hub.js','text/javascript'],'/staff/hub.css':['hub.css','text/css'],'/staff/ui.css':['staff.css','text/css'],'/':['index.html','text/html'],'/demo/':['index.html','text/html'],'/app.js':['app.js','text/javascript'],'/school.js':['school.js','text/javascript'],'/agents.js':['agents.js','text/javascript'],'/style.css':['style.css','text/css'],
  '/parent.css':['parent.css','text/css'],'/parent.js':['parent.js','text/javascript'],
  '/parent-ui.js':['parent-ui.js','text/javascript'],'/sign-in.js':['sign-in.js','text/javascript'],'/family.js':['family.js','text/javascript'],'/campus.svg':['campus.svg','image/svg+xml']};
 export async function handleRequest(req:IncomingMessage,res:ServerResponse){
@@ -128,7 +128,7 @@ export async function handleRequest(req:IncomingMessage,res:ServerResponse){
   const welcome=await readFile('public/welcome.html','utf8');
   res.end(welcome.replace('<!-- parent-entry -->',demo?'<a href="/?account=parent"><strong>Parent</strong><span>Open the demo parent portal.</span></a>':''));return;
  }
- if(url.pathname.startsWith('/staff')||url.pathname.startsWith('/student')){
+ if(url.pathname.startsWith('/staff')||url.pathname.startsWith('/student')||url.pathname.startsWith('/review-dialog.')){
  if(staticFiles[url.pathname] && req.method==='GET'){const [file,type]=staticFiles[url.pathname];res.writeHead(200,{'Content-Type':type,'X-Content-Type-Options':'nosniff',...((url.pathname.startsWith('/staff')||url.pathname.startsWith('/student'))?{'Referrer-Policy':'no-referrer','Cache-Control':'no-store','Content-Security-Policy':"default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors "+(url.pathname==="/staff/panel"?"'self'":"'none'")+"; img-src 'self' data:; media-src 'self' blob:"}:{})});res.end(await readFile('public/'+file));return;}
  }
  if(!demo||!parents||!family)return send(404,{error:'Page unavailable.'});
@@ -293,8 +293,12 @@ const support=staff?current.support:[]; const notifications=[...school.requests.
  return send(202,{ok:true});
  }
  if(input.action==='finance'||input.action==='resource'){
- write(role,state=>record(state.school!,role,input.action==='finance'?'FINANCE_REVIEW':'RESOURCE_REVIEW','school',input.action==='finance'?'Staff requested a read-only finance review.':'Staff requested a read-only room review.'));
- return send(202,{ok:true});
+ const runId=write(role,state=>{
+  const school=state.school!;
+  record(school,role,input.action==='finance'?'FINANCE_REVIEW':'RESOURCE_REVIEW','school',input.action==='finance'?'Staff requested a read-only finance review.':'Staff requested a read-only room review.');
+  return school.activity[0].id;
+ });
+ return send(202,{ok:true,runId});
  }
  if(input.action==='approve-communication'||input.action==='reject-communication'){
  write(role,state=>runtime.confirmCommunication(state,String(input.id),role,input.action==='approve-communication'?'approve':'reject'));

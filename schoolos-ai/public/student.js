@@ -1,3 +1,4 @@
+import {reviewDialog} from '/review-dialog.js';
 const app=document.querySelector('#student-app'),note=document.querySelector('#notice');
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let invite=location.hash.slice(1),workspace=null,date='',busy=false,connected=true;
@@ -211,7 +212,7 @@ function renderPlanner(w){
   return '<div><strong>'+esc(r.title)+'</strong> '+tag(days+' days left',days<=3?'warn':'')+'<p>'+esc(r.subject+' · '+r.date+' '+r.start+'–'+r.end)+'</p><p>'+esc(r.details)+'</p></div>';
  },'No upcoming examinations scheduled.'));
  const action=(command,label)=>'<button type="button" class="btn secondary" data-command="'+esc(command)+'">'+esc(label)+'</button>';
- const planPanel=panel('Academic & revision plans','<p>Request a plan based on your school records. Review the proposed tasks before adding them to your planner.</p><div class="hub-inline">'+['performance','recovery','revision'].map(k=>action('Request a '+k+' plan','Request '+k+' plan')).join('')+'</div>'+entries(w.plans,p=>'<div><strong>'+esc(p.kind)+' plan · '+esc(p.status)+'</strong><p>'+esc(p.summary||'Waiting for the external planning service.')+'</p><details><summary>Academic records used</summary>'+entries(p.evidence,r=>esc(Object.values(r).join(' · ')),'')+'</details><ul>'+(p.tasks||[]).map(t=>'<li>'+esc(t)+'</li>').join('')+'</ul>'+(p.status==='proposed'?'<form data-action="review-plan"><input type="hidden" name="id" value="'+esc(p.id)+'"><button class="btn primary" value="accept">Accept study tasks</button><button class="btn secondary" value="decline">Decline</button></form>':'')+'</div>','No plans requested.'));
+ const planPanel=panel('Academic & revision plans','<p>Request a plan based on your school records. Review the proposed tasks before adding them to your planner.</p><div class="hub-inline">'+['performance','recovery','revision'].map(k=>action('Request a '+k+' plan','Request '+k+' plan')).join('')+'</div>'+entries(w.plans,p=>'<div><strong>'+esc(p.kind)+' plan · '+esc(p.status)+'</strong><p>'+esc(p.summary||'Waiting for the external planning service.')+'</p><details><summary>Academic records used</summary>'+entries(p.evidence,r=>esc(Object.values(r).join(' · ')),'')+'</details><ul>'+(p.tasks||[]).map(t=>'<li>'+esc(t)+'</li>').join('')+'</ul>'+(p.status==='proposed'?'<button class="btn primary" data-review-plan="'+esc(p.id)+'">Review study plan</button>':'')+'</div>','No plans requested.'));
  const history=panel('Completed study sessions',entries(w.focusHistory,r=>'<div><strong>'+esc((r.mode==='break'?'Break':'Focus')+(r.subject?' · '+r.subject:''))+'</strong><p>'+esc(new Date(r.finished).toLocaleString()+' · '+Math.floor(r.elapsed/60000)+' min '+Math.floor(r.elapsed/1000)%60+' sec')+'</p></div>','No finished sessions.'));
  return timerPanel+tasksPanel+exams+planPanel+history;
 }
@@ -310,7 +311,6 @@ app.addEventListener('submit',async ev=>{
   if(action==='extension')data.proposed=new Date(data.proposed).toISOString();
   if(action==='record-question'||action==='absence'){await runCommand((action==='absence'?'Report absence '+data.date:data.prefix)+': '+data.message);return;}
   if(action==='group-task'&&!data.action)data.action=ev.submitter?.value;
-  if(action==='review-plan')data.action=ev.submitter?.value;
   if(action==='notification-preferences'){
    const muted=[];
    if(form.querySelector('[name="muteMaterial"]')?.checked)muted.push('learning-material');
@@ -334,6 +334,16 @@ app.addEventListener('submit',async ev=>{
 
 async function runCommand(request){
  const response=await api('command',{request});page=response.page;commandReply=response.message;commandText='';await refresh(true);say(response.message);
+ if(response.page==='Study Planner'&&response.id)await reviewStudyPlan(response.id);
+}
+async function reviewStudyPlan(id){
+ const plan=workspace?.plans.find(item=>item.id===id&&item.status==='proposed');
+ if(!plan)return;
+ const choice=await reviewDialog({title:'Review '+plan.kind+' study plan',details:[plan.summary],items:plan.tasks,confirm:'Add study tasks',decline:'Decline plan'});
+ if(!['accept','decline'].includes(choice))return;
+ await api('review-plan',{id,action:choice});
+ await refresh(true);
+ say(choice==='accept'?'Study tasks added.':'Plan declined.');
 }
 
 app.addEventListener('change',ev=>{if(ev.target.matches('[data-work-filter]')){workFilter=ev.target.value;draw();}});
@@ -356,6 +366,7 @@ app.addEventListener('click',async ev=>{
   if('chat'in btn.dataset){chat=!chat;draw();app.querySelector(chat?'[name="request"]':'.teacher-chat-launch')?.focus();return;}
   if(btn.dataset.timerPreset){if(busy)return;busy=true;try{await api('study-timer',{action:'configure',mode:btn.dataset.mode,plannedMinutes:Number(btn.dataset.timerPreset)});await refresh(true);}finally{busy=false;}return;}
   if(btn.dataset.timerAction){if(busy)return;busy=true;try{await api('study-timer',{action:btn.dataset.timerAction});await refresh(true);say('Study timer updated.');}finally{busy=false;}return;}
+  if(btn.dataset.reviewPlan){if(busy)return;busy=true;try{await reviewStudyPlan(btn.dataset.reviewPlan);}finally{busy=false;}return;}
   if(btn.dataset.command){if(busy)return;busy=true;try{await runCommand(btn.dataset.command);}finally{busy=false;}return;}
   if(btn.dataset.assignmentLater){deferredAssignments.add(btn.dataset.assignmentLater);draw();return;}
   if(btn.dataset.acceptAssignment){await api('accept-assignment',{id:btn.dataset.acceptAssignment});await refresh(true);say('Assignment accepted.');return;}

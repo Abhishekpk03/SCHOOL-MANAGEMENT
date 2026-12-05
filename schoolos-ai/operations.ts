@@ -638,7 +638,7 @@ export function createOperations(db:DatabaseSync,access:Access,config:Config={})
     draft=await config.reasoner.generate({
      instructions:'Plan one teacher action using the supplied request and period IDs. Supported actions: create a private task, create a private note, or prepare one whole-class assignment for teacher-confirmed publication. Never infer missing assignment instructions, class, subject, deadline with timezone, or maximum marks. Ask a question if required details are missing, multiple actions are requested, or a request is unsupported. Use YYYY-MM-DD for optional private task dates, and an ISO timestamp with timezone for assignment deadlines. Return empty strings for irrelevant fields.',
      context:{request,today:day,timezone:timezone(a.school),periods},
-     schema:{type:'OBJECT',properties:{kind:{type:'STRING',enum:['task','note','assignment','clarify']},title:{type:'STRING'},details:{type:'STRING'},due:{type:'STRING'},period:{type:'STRING'},maximum:{type:'STRING'}},required:['kind','title','details','due','period','maximum']}
+     schema:{type:'object',properties:{kind:{type:'string',enum:['task','note','assignment','clarify']},title:{type:'string'},details:{type:'string'},due:{type:'string'},period:{type:'string'},maximum:{type:'string'}},required:['kind','title','details','due','period','maximum']}
     }) as Row;
    }catch{throw new OpsError(503,'Gemini is unavailable. Please try again or use the workspace forms.');}
   }else{
@@ -1210,7 +1210,7 @@ export function createOperations(db:DatabaseSync,access:Access,config:Config={})
    const tasks=[...new Set(ranked.map(row=>kind==='performance'
     ?'Review mistakes from '+row.assessment+' ('+row.subject+')'
     :kind==='revision'?'Set aside time for '+row.title+' before '+(row.due??row.date)
-    :'Ask for the material from '+row.date+' · '+row.period
+    :'Ask for the '+(effectiveSlot(a.school,row.date,row.period)?.subject??'class')+' material from '+row.date
    ).map(title=>title.slice(0,200)))].slice(0,5);
    check(tasks.length,'No actionable academic records are available for this plan.');
    const summary='Local plan based on your '+({performance:'recorded marks',revision:'upcoming assignments and exams',recovery:'recorded absences'}[kind as 'performance'|'revision'|'recovery'])+'. Review the tasks before adding them to your planner.';

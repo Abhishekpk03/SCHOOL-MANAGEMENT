@@ -1,4 +1,4 @@
-
+import {reviewDialog} from '/review-dialog.js';
 const base='/staff/api/ops/';
 const e=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const btn=(name,attrs='',kind='quiet')=>'<button type="button" class="btn '+kind+'" '+attrs+'>'+name+'</button>';
@@ -454,10 +454,45 @@ export function mountOperations(root,feedback,start='dashboard',sourceAttachment
     data.deadline=new Date(Date.now()+Number(data.minutes)*60000).toISOString();
     data.changes={...(data.lesson?{lesson:data.lesson}:{}),...(values.has('cancelled')?{cancelled:true}:{})};
    }
+   if(route==='leave'&&data.action==='approve'&&!own()){
+    const request=w.requests.find(item=>item.id===data.id);
+    const choice=await reviewDialog({
+     title:'Approve teacher leave',
+     details:[request?.teacher_name,[data.start,data.end].filter(Boolean).join(' to '),'The teacher will receive the decision. Any affected periods enter coverage planning.'].filter(Boolean),
+     confirm:'Approve leave'
+    });
+    if(choice!=='accept'||close)return;
+   }
+   if(route==='proposal-action'&&['approve','finalize'].includes(data.action)){
+    const proposal=w.proposals.find(item=>item.id===data.id);
+    const finalizing=data.action==='finalize';
+    const choice=await reviewDialog({
+     title:finalizing?'Confirm timetable change':'Review substitution offers',
+     details:[proposal?[proposal.period,proposal.date].join(' · '):'',finalizing?'Publish the approved change to the timetable.':'Issue substitution offers to the eligible staff listed in the proposal.'].filter(Boolean),
+     items:(proposal?.candidates??[]).map(candidate=>w.teachers.find(teacher=>teacher.identifier===candidate.teacher)?.name??candidate.teacher),
+     confirm:finalizing?'Publish timetable change':'Issue offers'
+    });
+    if(choice!=='accept'||close)return;
+   }
    const reply=await api(route,data);
    if(['teacher-assist','teacher-assist-confirm','teacher-catch-up','student-message'].includes(route)){
     assistantReply=route==='teacher-assist-confirm'?{message:reply.kind==='student-message'?'Message sent to '+reply.count+' student inbox(es).':'Assignment published to the intended students.'+(reply.followUp?' Private follow-up added.':'')}:route==='teacher-catch-up'?{...reply,workflow:'catch-up'}:reply;
     if(route==='student-message')chatOpen=true;
+    if(reply.plan){
+     const plan=reply.plan, message=plan.kind==='student-message';
+     const choice=await reviewDialog({
+      title:message?'Review student message':'Review assignment draft',
+      details:[plan.title,plan.details].filter(Boolean),
+      items:message?plan.recipients.map(recipient=>recipient.name):
+       [plan.className+' · '+plan.subject,plan.maximum+' marks',new Date(plan.due).toLocaleString()],
+      confirm:message?'Send to student inboxes':'Publish assignment'
+     });
+     if(choice==='accept'&&!close){
+      const completed=await api('teacher-assist-confirm',{id:plan.id});
+      assistantReply={message:completed.kind==='student-message'?'Message sent to '+completed.count+' student inbox(es).':'Assignment published to the intended students.'};
+      feedback(assistantReply.message);
+     }
+    }
     if(reply.page){page=reply.page;if(reply.student)selectedStudent=reply.student;if(reply.profileTab)profileTab=reply.profileTab;if(reply.date)date=reply.date;else if(reply.page==='timetable')date=w.today;feedback(reply.message);}
     if(assistantReply.message)assistantText='';
     await refresh(true);

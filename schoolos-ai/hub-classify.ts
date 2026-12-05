@@ -11,7 +11,7 @@ export function configuredClassifier(){
   if(headers.filter(h=>h.tokens.length).length<2)return;
   try{
    const answer=await model.generate({instructions:'Suggest a schema for school export headers given allowed terms only. Choose unknown if unclear. All suggestions require human review. Return structured JSON.',context:{headers,schemas},
-    schema:{type:'OBJECT',required:['kind','matches'],properties:{kind:{type:'STRING',enum:[...kinds,'unknown']},matches:{type:'ARRAY',items:{type:'OBJECT',required:['field','column'],properties:{field:{type:'STRING'},column:{type:'INTEGER'}}}}}}}) as {kind:Kind;matches:{field:string;column:number}[]};
+    schema:{type:'object',required:['kind','matches'],properties:{kind:{type:'string',enum:[...kinds,'unknown']},matches:{type:'array',items:{type:'object',required:['field','column'],properties:{field:{type:'string'},column:{type:'integer'}}}}}}}) as {kind:Kind;matches:{field:string;column:number}[]};
    if(!answer||!kinds.includes(answer.kind)||!Array.isArray(answer.matches))return;
    const kind=answer.kind,mapping:Record<string,number>={};
    for(const row of answer.matches)if(row&&(schemas[kind].fields as readonly string[]).includes(row.field)&&Number.isInteger(row.column)&&headers[row.column]?.tokens.length)mapping[row.field]=row.column;
