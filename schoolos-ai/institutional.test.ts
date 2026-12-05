@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { createCoordination } from './coordination.ts';
+import { createCoordinationAgent } from './coordination-agent.ts';
+import { GeminiError, GeminiReasoner } from './agents-model.ts';
 import { createInstitutional } from './institutional.ts';
 
 function setupDb() {
@@ -71,6 +74,32 @@ test('ClassWeave Principal & HOD institutional workflows, delegation, RBAC, and 
     });
     assert.equal(delRes.status, 201);
     const del = await delRes.json();
+
+    const localCoord=createCoordination(db,staffPlatform);
+    localCoord.stepReviews();
+    const reviewed=db.prepare("SELECT status FROM coord_local_reviews WHERE type='DEPARTMENT_RESPONSIBILITY_DELEGATED'").get();
+    assert.equal(reviewed?.status,'checked');
+    const live=process.env.CLASSWEAVE_LIVE_COORDINATION_TEST==='1'
+      ?new GeminiReasoner(process.env.GEMINI_API_KEY??'',process.env.GEMINI_MODEL):undefined;
+    let available=false;
+    const worker=createCoordinationAgent(db,{name:live?.name??'Gemini test adapter',async generate(input){
+      if(!available)throw new GeminiError('Gemini returned HTTP 429.',true);
+      assert.match(input.instructions,/Teacher Workload/);
+      return live?live.generate(input):{action:'keep-delegation'};
+    }});
+    await worker.step();
+    assert.equal(db.prepare("SELECT status FROM coord_agent_reviews").get()?.status,'queued');
+    assert.match(String(db.prepare("SELECT error FROM coord_agent_reviews").get()?.error),/429/);
+    db.prepare("UPDATE coord_agent_reviews SET status='running',lease=0").run();
+    available=true;
+    await createCoordinationAgent(db,{name:live?.name??'Gemini test adapter',async generate(input){
+      assert.match(input.instructions,/Teacher Workload/);
+      return live?live.generate(input):{action:'keep-delegation'};
+    }}).step();
+    const delegationReview=db.prepare("SELECT status,recommendation,attempts FROM coord_agent_reviews").get();
+    assert.equal(delegationReview?.status,'completed');
+    assert.equal(delegationReview?.attempts,2);
+    assert.ok(['keep-delegation','review-workload'].includes(String(delegationReview?.recommendation)));
 
     // 4. Circular delegation is rejected
     const circRes = await fetch(`${base}/staff/api/inst/delegations`, {

@@ -1,14 +1,14 @@
+import {geminiFailure,GeminiError,type Reasoner} from './agents-model.ts';
 import {extractionJob} from './hub.ts';
 
 import {readFileSync} from 'node:fs';
 import {createHash,randomBytes,scryptSync,timingSafeEqual} from 'node:crypto';
 import type {IncomingMessage,ServerResponse} from 'node:http';
 import type {DatabaseSync,SQLInputValue} from 'node:sqlite';
-import type {Reasoner} from './agents-model.ts';
 type Row=Record<string,any>;
 type Actor={id:string;school:string;role:string};
 type Access={identity:(req:IncomingMessage)=>Actor|undefined;origin:(req:IncomingMessage)=>string;attachment:(actor:Actor,id:string)=>Row|undefined};
-type Config={school?:string;token?:string;maxPeriods?:number;reasoner?:Reasoner};
+type Config={school?:string;token?:string;maxPeriods?:number;reasoner?:Reasoner;providerStatus?:()=>unknown;localStudyEvents?:boolean};
 class OpsError extends Error{status:number;constructor(status:number,msg:string){super(msg);this.status=status;}}
 function check(value:unknown,msg:string,status=400):asserts value{if(!value)throw new OpsError(status,msg);}
 const uuid=()=>crypto.randomUUID(), now=()=>new Date().toISOString(), hash=(s:string)=>createHash('sha256').update(s).digest('hex');
@@ -777,7 +777,8 @@ export function createOperations(db:DatabaseSync,access:Access,config:Config={})
    academics:current?all('SELECT title,subject,kind,date,notes FROM hub_academics WHERE school=? AND archived=0 ORDER BY date LIMIT 200',a.school).filter(r=>subjectSet.has(r.subject)):[],
    members:lead?all("SELECT id,name FROM staff_members WHERE school=? AND role='teacher' AND status='active' ORDER BY name",a.school):[],
    teachers:lead?all('SELECT identifier,name,member,subject FROM hub_teachers WHERE school=? AND archived=0 ORDER BY name',a.school):[],
-   schoolId:lead?a.school:undefined,agent:lead?{configured:config.school===a.school&&Boolean(config.token),lastSeen:heartbeat??null,connected:!!heartbeat&&Date.now()-Date.parse(heartbeat)<120000,
+   agentReviews:lead&&get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='coord_agent_reviews'")?all('SELECT r.type,r.status,a.status agent_status,a.model,a.recommendation,a.error,a.updated FROM coord_local_reviews r LEFT JOIN coord_agent_reviews a ON a.event=r.event WHERE r.school=? ORDER BY r.updated DESC LIMIT 20',a.school):[],
+   schoolId:lead?a.school:undefined,agent:lead?{provider:config.providerStatus?.(),configured:config.school===a.school&&Boolean(config.token),lastSeen:heartbeat??null,connected:!!heartbeat&&Date.now()-Date.parse(heartbeat)<120000,
     pending:get('SELECT COUNT(*) count FROM ops_events WHERE school=? AND acked IS NULL',a.school)?.count,
     failures:all("SELECT entity,payload,created FROM ops_events WHERE school=? AND type IN ('EXECUTION_FAILED','REPLANNING_REQUIRED','TIMETABLE_CONFLICT_DETECTED') ORDER BY seq DESC LIMIT 20",a.school)}:undefined};
  }
@@ -810,6 +811,7 @@ export function createOperations(db:DatabaseSync,access:Access,config:Config={})
   const seq=get('SELECT seq FROM ops_workflow_cursor WHERE id=1')?.seq??0;
   const events=all('SELECT * FROM ops_events WHERE seq>? ORDER BY seq LIMIT 250',seq);
   for(const event of events){
+   if(config.localStudyEvents&&!(config.token&&event.school===config.school))queueLocalStudyEvent(event);
    if(['ASSIGNMENT_GRADED','ASSIGNMENT_SUBMITTED','ATTENDANCE_RECORDED','ATTENDANCE_CORRECTED'].includes(event.type)){
     const id=json(event.payload)?.student;
     if(typeof id==='string')enqueueWorkflow(event.school,'support-refresh','event',event.id,event.actor??'system',id,{});
@@ -818,7 +820,7 @@ export function createOperations(db:DatabaseSync,access:Access,config:Config={})
    const kind=Object.hasOwn(workflowEvents,event.type)?workflowEvents[event.type]:undefined;
    if(!kind)continue;
    const previous=event.type==='REPLANNING_REQUIRED'?proposalFor(event.school,event.entity):null;
-   if(previous&&previous.origin!=='school-workflow')continue;
+   if(event.type==='REPLANNING_REQUIRED'&&previous?.origin!=='school-workflow')continue;
    enqueueWorkflow(event.school,kind,'event',event.id,event.actor??'system',previous?.leave_id??event.entity,{...json(event.payload),retryPeriod:previous?.period});
   }
   if(events.length)run('INSERT INTO ops_workflow_cursor VALUES (1,?) ON CONFLICT(id) DO UPDATE SET seq=excluded.seq',events.at(-1)!.seq);
@@ -835,24 +837,55 @@ export function createOperations(db:DatabaseSync,access:Access,config:Config={})
    }
   }
  }
- function runCoverage(work:Row,a:Actor,input:Row){
+ function queueLocalStudyEvent(event:Row){
+  let kind:string,students:Row[];
+  if(event.type==='ASSIGNMENT_GRADED'||event.type==='STUDENT_ABSENT'){
+   const {student:id,date}=json(event.payload)??{};
+   const pupil=typeof id==='string'?student(event.school,id):undefined;
+   if(!pupil)return;
+   if(event.type==='STUDENT_ABSENT'&&!get("SELECT 1 FROM ops_register WHERE school=? AND student=? AND date=? AND period=? AND status='absent'",event.school,id,date,event.entity))return;
+   kind=event.type==='STUDENT_ABSENT'?'recovery':'performance';
+   students=[pupil];
+  }else if(event.type==='EXAMINATION_SCHEDULED'||event.type==='EXAMINATION_RESCHEDULED'){
+   const exam=get("SELECT class,section FROM ops_academic_calendar WHERE school=? AND id=? AND status='published' AND date>=?",event.school,event.entity,today(event.school));
+   if(!exam)return;
+   kind='revision';students=roster(event.school,exam);
+  }else return;
+  for(const pupil of students){
+   if(get('SELECT 1 FROM ops_plan_triggers WHERE event=? AND student=?',event.id,pupil.identifier))continue;
+   const evidence=planEvidence(event.school,pupil.identifier,kind);
+   if(!studyTasks(event.school,kind,evidence).tasks.length)continue;
+   const result=requestPlan({school:event.school,id:pupil.identifier,role:'student'},kind);
+   run('INSERT INTO ops_plan_triggers VALUES (?,?,?)',event.id,pupil.identifier,result.id);
+  }
+ }
+ function coverageCandidates(school:string,leave:Row,period:Row,day:string){
+   const attempted=new Set(all(`SELECT o.teacher FROM ops_offers o JOIN ops_proposals p ON p.id=o.proposal
+    WHERE p.school=? AND p.period=? AND p.date=? AND o.status IN ('declined','expired')`,school,period.identifier,day).map(o=>o.teacher));
+   const daily=timetable(school,day);
+   return all('SELECT identifier FROM hub_teachers WHERE school=? AND archived=0 ORDER BY identifier',school)
+    .filter(t=>t.identifier!==leave.teacher&&!attempted.has(t.identifier)&&!eligibility(school,t.identifier,period,day))
+    .map(t=>({teacher:t.identifier,load:daily.filter(p=>p.teacher===t.identifier).length}))
+    .sort((x,y)=>x.load-y.load||x.teacher.localeCompare(y.teacher)).slice(0,12);
+ }
+ function coveragePeriods(school:string,leave:Row,input:Row){
+  return recurring(school).filter(p=>p.teacher===leave.teacher&&p.day===weekdays[new Date(input.date+'T12:00:00Z').getUTCDay()]&&(!input.retryPeriod||p.identifier===input.retryPeriod));
+ }
+ function runCoverage(work:Row,a:Actor,input:Row,rankings=new Map<string,Map<string,number>>()){
+
   const day=input.date,leave=leaveFor(a.school,work.entity);
   check(leave&&validDate(day),'Coverage references are unavailable.',404);
   if(leave.status!=='approved'||day<today(a.school)||day<leave.start||day>leave.end){workflowStep(work,'completed','The approved absence is no longer actionable.');return;}
-  const periods=recurring(a.school).filter(p=>p.teacher===leave.teacher&&p.day===weekdays[new Date(day+'T12:00:00Z').getUTCDay()]&&(!input.retryPeriod||p.identifier===input.retryPeriod));
+  const periods=coveragePeriods(a.school,leave,input);
   let awaiting=0, unresolved=0;
   for(const period of periods){
    if(get('SELECT 1 FROM ops_overrides WHERE school=? AND period=? AND date=?',a.school,period.identifier,day))continue;
    const previous=all('SELECT id,status FROM ops_proposals WHERE school=? AND period=? AND date=?',a.school,period.identifier,day);
    if(previous.some(p=>['pending','offering','reserved'].includes(p.status))){awaiting++;continue;}
    if(input.retryPeriod&&previous.some(p=>p.status==='unresolved'&&!get('SELECT 1 FROM ops_offers WHERE proposal=?',p.id))){unresolved++;continue;}
-   const attempted=new Set(all(`SELECT o.teacher FROM ops_offers o JOIN ops_proposals p ON p.id=o.proposal
-    WHERE p.school=? AND p.period=? AND p.date=? AND o.status IN ('declined','expired')`,a.school,period.identifier,day).map(o=>o.teacher));
-   const daily=timetable(a.school,day);
-   const candidates=all('SELECT identifier FROM hub_teachers WHERE school=? AND archived=0 ORDER BY identifier',a.school)
-    .filter(t=>t.identifier!==leave.teacher&&!attempted.has(t.identifier)&&!eligibility(a.school,t.identifier,period,day))
-    .map(t=>({teacher:t.identifier,load:daily.filter(p=>p.teacher===t.identifier).length}))
-    .sort((x,y)=>x.load-y.load||x.teacher.localeCompare(y.teacher)).slice(0,12);
+   const candidates=coverageCandidates(a.school,leave,period,day);
+   const order=rankings.get(period.identifier);
+   if(order)candidates.sort((x,y)=>(order.get(x.teacher)??Infinity)-(order.get(y.teacher)??Infinity)||x.load-y.load);
    if(!candidates.length){
     unresolved++;
     principalNotice(a.school,'coverage-needs-attention',period.identifier+':'+day,'No eligible substitute for '+period.subject+' · '+period.class+period.section+' · '+day+' '+period.start+'.');
@@ -902,7 +935,7 @@ export function createOperations(db:DatabaseSync,access:Access,config:Config={})
  }
  function stepWorkflows(){
   tx(queueSchoolTriggers);
-  for(const candidate of all("SELECT id FROM ops_workflow_runs WHERE status='queued' ORDER BY created,id LIMIT 25")){
+  for(const candidate of all("SELECT id FROM ops_workflow_runs WHERE status='queued' AND (?=0 OR kind<>'coverage' OR school=?) ORDER BY created,id LIMIT 25",config.reasoner?1:0,config.token?config.school??'':'')){
    try{tx(()=>{
     const work=get("SELECT * FROM ops_workflow_runs WHERE id=? AND status='queued'",candidate.id);
     if(!work)return;
@@ -960,6 +993,57 @@ export function createOperations(db:DatabaseSync,access:Access,config:Config={})
     workflowStep(work,verified?'completed':'needs-attention',verified?'Verified the approved timetable changes.':'Coverage ended without a verified override for every proposal.');
    }
   });
+ }
+ let coverageBusy=false;
+ async function stepCoverage(){
+  if(!config.reasoner||coverageBusy)return;
+  const work=get("SELECT * FROM ops_workflow_runs WHERE status='queued' AND kind='coverage' AND school<>? ORDER BY created,id LIMIT 1",config.token?config.school??'':'');
+  if(!work)return;
+  coverageBusy=true;
+  try{
+   const input=json(work.payload),leave=leaveFor(work.school,work.entity);
+   const rankings=new Map<string,Map<string,number>>();
+   let planner='Local constraints found no slots with multiple eligible substitutes.';
+   if(leave?.status==='approved'&&validDate(input.date)&&input.date>=today(work.school)&&input.date>=leave.start&&input.date<=leave.end){
+    const slots=coveragePeriods(work.school,leave,input).map(period=>({period:period.identifier,candidates:coverageCandidates(work.school,leave,period,input.date)})).filter(slot=>slot.candidates.length>1);
+    if(slots.length){
+     try{
+      const reply=await config.reasoner.generate({
+       instructions:'Rank the already eligible candidates, favoring lower workloads. Return one full permutation of zero-based candidate indexes per slot. Do not add candidates or propose timetable changes.',
+       context:slots.map((slot,index)=>({slot:index,loads:slot.candidates.map(candidate=>candidate.load)})),
+       schema:{type:'object',required:['slots'],properties:{slots:{type:'array',items:{type:'object',required:['slot','order'],properties:{slot:{type:'integer'},order:{type:'array',items:{type:'integer'}}}}}}}
+      }) as {slots?:unknown}|null;
+      check(Array.isArray(reply?.slots)&&reply.slots.length===slots.length,'Gemini returned an invalid coverage ranking.');
+      for(const row of reply.slots){
+       const slot=Number.isInteger(row?.slot)?slots[row.slot]:undefined;
+       const order=row?.order;
+       check(slot&&!rankings.has(slot.period)&&Array.isArray(order)&&order.length===slot.candidates.length&&new Set(order).size===order.length&&order.every(n=>Number.isInteger(n)&&n>=0&&n<slot.candidates.length),'Gemini returned an invalid coverage ranking.');
+       rankings.set(slot.period,new Map(order.map((candidate,index)=>[slot.candidates[candidate].teacher,index])));
+      }
+      planner=config.reasoner.name+' ranked eligible substitutes. Local constraints will check the proposal again.';
+     }catch(error){
+      rankings.clear();
+      planner=(error instanceof OpsError?error.message:geminiFailure(error))+' Using the local workload ranking for principal review.';
+     }
+    }
+   }
+   tx(()=>{
+    const current=get("SELECT * FROM ops_workflow_runs WHERE id=? AND status='queued'",work.id);
+    if(!current)return;
+    workflowStep(current,'running',planner);
+    runCoverage(current,{id:'system',school:current.school,role:'system'},input,rankings);
+   });
+  }catch(error){
+   tx(()=>{
+    const current=get("SELECT * FROM ops_workflow_runs WHERE id=? AND status='queued'",work.id);
+    if(!current)return;
+    run('UPDATE ops_workflow_runs SET attempts=attempts+1 WHERE id=?',work.id);
+    if(error instanceof OpsError||current.attempts>=2){
+     workflowStep(current,'failed',error instanceof OpsError?error.message:'The coverage workflow failed after three attempts.');
+     principalNotice(work.school,'workflow-failed',work.id,'A coverage workflow needs review.');
+    }
+   });
+  }finally{coverageBusy=false;}
  }
  function tick(){
   return tx(()=>{
@@ -1023,7 +1107,7 @@ export function createOperations(db:DatabaseSync,access:Access,config:Config={})
   for(const p of roster(a.school,period))notices(a.school,null,p.identifier,'activity-'+status,event,title+' '+status+' · '+date+' '+start+'.');
   return {id,status};
  }
- function groupTasks(a:Actor){
+ function groupTasks(a:Actor):(Row & {members:Row[];files:Row[];offers:Row[];notes:Row[];reports:Row[]})[]{
   const teacherId=a.role==='teacher'?self(a).identifier:null;
   const rows=all("SELECT g.*,x.school,x.class,x.section,x.subject,x.teacher,x.title activity FROM ops_group_tasks g JOIN ops_assignments x ON x.id=g.assignment WHERE x.school=? AND x.status='published' AND (x.teacher=? OR (?='student' AND EXISTS(SELECT 1 FROM ops_group_members m WHERE m.task=g.id AND m.student=?)))",a.school,teacherId,a.role,a.id);
   return rows.filter(r=>a.role==='student'?matchesClass(r,student(a.school,a.id)??{}):permitted(a,{identifier:teacherId},r)).map(r=>({...r,
@@ -1191,6 +1275,33 @@ export function createOperations(db:DatabaseSync,access:Access,config:Config={})
   return [...all("SELECT a.id,a.title,a.subject,a.due FROM ops_assignments a JOIN ops_assignment_recipients r ON r.assignment=a.id WHERE a.school=? AND r.student=? AND a.class=? AND a.section=? AND a.status='published' ORDER BY a.id",s,id,pupil.class,pupil.section),
    ...all("SELECT id,title,subject,date,start,end,details FROM ops_academic_calendar WHERE school=? AND class=? AND section=? AND kind='Examination' AND status='published' ORDER BY id",s,pupil.class,pupil.section)];
  }
+ function studyTasks(school:string,kind:string,evidence:Row[]){
+   const ranked=kind==='performance'
+    ?evidence.filter(row=>Number(row.total)>0).sort((x,y)=>Number(x.score)/Number(x.total)-Number(y.score)/Number(y.total))
+    :kind==='revision'?evidence.filter(row=>(row.due??row.date)>=today(school)).sort((x,y)=>String(x.due??x.date).localeCompare(String(y.due??y.date)))
+    :evidence.slice().reverse();
+   const taskSignals=new Map<string,{ageDays:number|null;scoreBand:number|null}>();
+   for(const row of ranked){
+    const title=(kind==='performance'
+    ?'Review mistakes from '+row.assessment+' ('+row.subject+')'
+    :kind==='revision'?'Set aside time for '+row.title+' before '+(row.due??row.date)
+    :'Ask for the '+(effectiveSlot(school,row.date,row.period)?.subject??'class')+' material from '+row.date
+    ).slice(0,200);
+    if(taskSignals.has(title))continue;
+    const day=row.due??row.date;
+    const ageDays=typeof day==='string'?Math.round((Date.parse(day)-Date.parse(today(school)))/86400000):null;
+    const scoreBand=kind==='performance'?Math.floor((Number(row.score)/Number(row.total))*4):null;
+    taskSignals.set(title,{ageDays,scoreBand});
+    if(taskSignals.size===5)break;
+   }
+   return {tasks:[...taskSignals.keys()],signals:[...taskSignals.values()]};
+ }
+ function proposeLocalStudyPlan(plan:Row,tasks:string[],source:string){
+  const summary=(source==='local-rules'?'Local plan (rule-based)':'Gemini-ranked plan')+' based on your '+({performance:'recorded marks',revision:'upcoming assignments and exams',recovery:'recorded absences'}[plan.kind as 'performance'|'revision'|'recovery'])+'. Review the tasks before adding them to your planner.';
+  run("UPDATE ops_student_plans SET summary=?,tasks=?,status='proposed',updated=? WHERE id=?",summary,JSON.stringify(tasks),now(),plan.id);
+  notices(plan.school,null,plan.student,'study-plan',plan.id,'A study plan is ready for review.');
+  ev({id:plan.student,school:plan.school,role:'student'},'STUDY_PLAN_PROPOSED',plan.id,{source});
+ }
  function requestPlan(a:Actor,kind:string){
   const evidence=planEvidence(a.school,a.id,kind);
   check(evidence.length,'No relevant academic records are available for this plan.');
@@ -1202,23 +1313,56 @@ export function createOperations(db:DatabaseSync,access:Access,config:Config={})
    run("INSERT INTO ops_student_plans VALUES (?,?,?,?,'requested',?,NULL,NULL,?,?)",id,a.school,a.id,kind,packed,stamp,stamp);
    ev(a,'STUDENT_PLAN_REQUESTED',id,{kind});
   }
-  if(!external&&active?.status!=='proposed'){
-   const ranked=kind==='performance'
-    ?evidence.filter(row=>Number(row.total)>0).sort((x,y)=>Number(x.score)/Number(x.total)-Number(y.score)/Number(y.total))
-    :kind==='revision'?evidence.filter(row=>(row.due??row.date)>=today(a.school)).sort((x,y)=>String(x.due??x.date).localeCompare(String(y.due??y.date)))
-    :evidence.slice().reverse();
-   const tasks=[...new Set(ranked.map(row=>kind==='performance'
-    ?'Review mistakes from '+row.assessment+' ('+row.subject+')'
-    :kind==='revision'?'Set aside time for '+row.title+' before '+(row.due??row.date)
-    :'Ask for the '+(effectiveSlot(a.school,row.date,row.period)?.subject??'class')+' material from '+row.date
-   ).map(title=>title.slice(0,200)))].slice(0,5);
+  const pending=external||Boolean(config.reasoner);
+  if(!pending&&active?.status!=='proposed'){
+   const {tasks}=studyTasks(a.school,kind,evidence);
    check(tasks.length,'No actionable academic records are available for this plan.');
-   const summary='Local plan based on your '+({performance:'recorded marks',revision:'upcoming assignments and exams',recovery:'recorded absences'}[kind as 'performance'|'revision'|'recovery'])+'. Review the tasks before adding them to your planner.';
-   run("UPDATE ops_student_plans SET summary=?,tasks=?,status='proposed',updated=? WHERE id=?",summary,JSON.stringify(tasks),stamp,id);
-   notices(a.school,null,a.id,'study-plan',id,'A study plan is ready for review.');
-   ev(a,'STUDY_PLAN_PROPOSED',id,{source:'local'});
+   proposeLocalStudyPlan({id,school:a.school,student:a.id,kind},tasks,'local-rules');
   }
-  return {id,page:'Study Planner',message:!external||active?.status==='proposed'?'A study plan is ready to review.':'Plan requested. A proposal will appear here when the school planning service responds.'};
+  return {id,page:'Study Planner',message:!pending||active?.status==='proposed'?'A study plan is ready to review.':'Study plan queued. Check back for your proposal.'};
+ }
+ let studyBusy=false;
+ async function stepStudyPlans(){
+  if(!config.reasoner||studyBusy)return;
+  const plan=get(`SELECT p.*, COALESCE(r.attempts,0) attempts FROM ops_student_plans p
+   LEFT JOIN ops_local_study_runs r ON r.plan=p.id
+   WHERE p.status='requested' AND p.school<>? AND (r.next_at IS NULL OR r.next_at<=?)
+   ORDER BY p.created,p.id LIMIT 1`,config.token?config.school??'':'',now());
+  if(!plan)return;
+  studyBusy=true;
+  try{
+   const current=planEvidence(plan.school,plan.student,plan.kind);
+   check(plan.evidence===JSON.stringify(current),'Academic records changed. Request a fresh plan.',409);
+   const {tasks,signals}=studyTasks(plan.school,plan.kind,current);
+   check(tasks.length,'No actionable academic records remain.');
+   // Only task numbers and calendar or performance signals leave the app.
+   const answer=await config.reasoner.generate({
+    instructions:'Select and rank the available study steps for this plan type. Return only unique zero-based indexes. Each signal refers to the step at the same index. Negative ageDays means a past date, while positive values indicate days until the deadline. A lower score band indicates a lower recorded result. Do not infer identities or create tasks.',
+    context:{kind:plan.kind,steps:signals.map((signal,index)=>({index,...signal}))},
+    schema:{type:'object',required:['order'],properties:{order:{type:'array',items:{type:'integer'}}}}
+   }) as {order?:unknown}|null;
+   const order=answer?.order;
+   check(Array.isArray(order)&&order.length>0&&order.length<=tasks.length&&new Set(order).size===order.length&&order.every(n=>Number.isInteger(n)&&n>=0&&n<tasks.length),'Gemini returned an invalid study plan.');
+   tx(()=>{
+    if(!get("SELECT 1 FROM ops_student_plans WHERE id=? AND school=? AND status='requested'",plan.id,plan.school))return;
+    check(plan.evidence===JSON.stringify(planEvidence(plan.school,plan.student,plan.kind)),'Academic records changed. Request a fresh plan.',409);
+    proposeLocalStudyPlan(plan,order.map(index=>tasks[index]),config.reasoner!.name);
+    run("INSERT OR REPLACE INTO ops_local_study_runs VALUES (?,?,NULL,'completed',NULL,?)",plan.id,Number(plan.attempts)+1,now());
+   });
+  }catch(error){
+   tx(()=>{
+    if(!get("SELECT 1 FROM ops_student_plans WHERE id=? AND school=? AND status='requested'",plan.id,plan.school))return;
+    const attempts=Number(plan.attempts)+1;
+    const terminal=attempts>=3||error instanceof OpsError;
+    const next=terminal?null:new Date(Date.now()+attempts*60000).toISOString();
+    run('INSERT OR REPLACE INTO ops_local_study_runs VALUES (?,?,?,?,?,?)',plan.id,attempts,next,terminal?'failed':'retrying',error instanceof OpsError?error.message:geminiFailure(error),now());
+    if(terminal){
+     run("UPDATE ops_student_plans SET status='failed',summary=?,updated=? WHERE id=?",'Study planning could not complete. Request a new plan after checking your records or provider status.',now(),plan.id);
+     notices(plan.school,null,plan.student,'study-plan-failed',plan.id,'Study planning could not complete. You can request a new plan.');
+     ev({id:plan.student,school:plan.school,role:'student'},'STUDENT_PLAN_FAILED',plan.id);
+    }
+   });
+  }finally{studyBusy=false;}
  }
  function reviewPlan(a:Actor,input:Row){
   const plan=get('SELECT * FROM ops_student_plans WHERE school=? AND student=? AND id=?',a.school,a.id,clean(input.id));
@@ -1274,7 +1418,7 @@ export function createOperations(db:DatabaseSync,access:Access,config:Config={})
   const mutedKinds=json(get('SELECT muted_kinds FROM ops_notification_preferences WHERE school=? AND student=?',a.school,pupil.identifier)?.muted_kinds??'[]');
   const fullProfile=get('SELECT identifier,name,class,section,guardian,enrolled FROM hub_students WHERE school=? AND identifier=? AND archived=0',a.school,pupil.identifier)??pupil;
   return {pupil:fullProfile,date,timezone:timezone(a.school),today:schoolDay,todaySchedule:date===schoolDay?schedule:daySchedule(schoolDay),schedule,cancelledToday:cancelledForDay(schoolDay),cancelledSchedule:cancelledForDay(date),
-   assignments:assignments.map(x=>({...x,teacherName:teacher(a.school,x.teacher)?.name??x.teacher,draft:get('SELECT body FROM ops_submission_drafts WHERE assignment=? AND student=?',x.id,pupil.identifier)?.body,history:all('SELECT file,body,submitted FROM ops_submission_history WHERE assignment=? AND student=? ORDER BY id DESC',x.id,pupil.identifier)})),
+   assignments:assignments.map<Row>(x=>({...x,teacherName:teacher(a.school,x.teacher)?.name??x.teacher,draft:get('SELECT body FROM ops_submission_drafts WHERE assignment=? AND student=?',x.id,pupil.identifier)?.body,history:all('SELECT file,body,submitted FROM ops_submission_history WHERE assignment=? AND student=? ORDER BY id DESC',x.id,pupil.identifier)})),
    notices:inbox(a.school,null,pupil.identifier),mutedKinds,school:get('SELECT name FROM staff_schools WHERE id=?',a.school)?.name,
    subjects:all('SELECT DISTINCT p.subject,t.name,t.identifier teacherId FROM hub_timetable p JOIN hub_teachers t ON t.school=p.school AND t.identifier=p.teacher AND t.archived=0 WHERE p.school=? AND p.class=? AND p.section=? AND p.archived=0 ORDER BY p.subject',a.school,pupil.class,pupil.section),
    consultations:all("SELECT c.*,t.name FROM ops_consultations c JOIN hub_teachers t ON t.school=c.school AND t.identifier=c.teacher AND t.archived=0 WHERE c.school=? AND (c.student=? OR (c.status='open' AND c.date>=? AND EXISTS(SELECT 1 FROM hub_timetable p WHERE p.school=c.school AND p.teacher=c.teacher AND p.class=? AND p.section=? AND p.archived=0))) ORDER BY c.date,c.start",a.school,a.student,schoolDay,pupil.class,pupil.section).filter(c=>c.status!=='open'||consultationFits(c,pupil)),
@@ -1284,6 +1428,7 @@ export function createOperations(db:DatabaseSync,access:Access,config:Config={})
    resources:all('SELECT id,title,description,kind,subject,file,created FROM ops_learning_resources WHERE school=? AND class=? AND section=? ORDER BY created DESC',a.school,pupil.class,pupil.section),
    availability,
    plannerConfigured:config.school===a.school&&Boolean(config.token),
+   localPlannerConfigured:Boolean(config.reasoner),
    requests:own('SELECT id,kind,reference,subject,message,attachment,status,duration_days,end_date,created,reply,reviewer,resolved FROM ops_student_requests WHERE school=? AND student=? ORDER BY created DESC'),
    marks:own('SELECT identifier,subject,assessment,score,total,updated FROM hub_marks WHERE school=? AND student=? AND archived=0'),
    attendance:own('SELECT r.date,r.period,r.status,r.reason,p.subject FROM ops_register r LEFT JOIN hub_timetable p ON p.school=r.school AND p.identifier=r.period WHERE r.school=? AND r.student=? ORDER BY r.date DESC'),
@@ -1382,7 +1527,8 @@ export function createOperations(db:DatabaseSync,access:Access,config:Config={})
   const key=request.toLowerCase().replace(/^(show|open)( me)?( my)? /,'').replace(/[.!?]$/,'');
   if(!Object.hasOwn(destinations,key)){
    check(request,'Enter a request.');
-   check(config.school===a.school&&config.token,'Free-form planning needs the external agent connection. Direct commands such as “Show my assignments” and “Start study timer” are available.');
+   const external=config.school===a.school&&Boolean(config.token);
+   check(external||config.reasoner,'Free-form planning needs a configured Gemini provider. Direct commands such as “Show my assignments” and “Start study timer” are available.');
    throttle('student-command:'+a.school+':'+a.id);
    const existing=get("SELECT id FROM ops_student_commands WHERE school=? AND student=? AND request=? AND status='queued'",a.school,a.id,request);
    if(!existing){
@@ -1390,15 +1536,67 @@ export function createOperations(db:DatabaseSync,access:Access,config:Config={})
     run("INSERT INTO ops_student_commands(id,school,student,request,status,created) VALUES (?,?,?,?,'queued',?)",id,a.school,a.id,request,now());
     ev(a,'STUDENT_COMMAND_REQUESTED',id);
    }
-   return {page:'Study Planner',message:'Queued for the external planner. You can close the assistant while it works.'};
+   return {page:'Study Planner',message:external?'Queued for the external planner.':'Queued for the local study planner. Check your notifications for the result.'};
   }
   return {page:destinations[key],message:'Opened '+destinations[key]+'.'};
+ }
+ const studyVocabulary=new Set('absent absence absences assessment assignment assignments catch class classes continue deadlines exam exams finish focus grades help learn marks missed pause performance plan prepare quiz recovery results resume revision revise schedule scores session start stop study test timer upcoming'.split(' '));
+ const timerIntents:Record<string,{command:string;verbs:string[]}>={
+  'start-timer':{command:'Start study timer',verbs:['start']},
+  'pause-timer':{command:'Pause study timer',verbs:['pause']},
+  'resume-timer':{command:'Resume study timer',verbs:['resume','continue']},
+  'finish-timer':{command:'Finish study timer',verbs:['finish','stop']}
+ };
+ let commandBusy=false;
+ async function stepStudentCommands(){
+  if(commandBusy||!config.reasoner)return;
+  const command=get(`SELECT c.*,COALESCE(r.attempts,0) attempts FROM ops_student_commands c
+   LEFT JOIN ops_student_command_retries r ON r.command=c.id
+   WHERE c.status='queued' AND c.school<>? AND (r.next_at IS NULL OR r.next_at<=?) ORDER BY c.created,c.id LIMIT 1`,config.token?config.school??'':'',now());
+  if(!command)return;
+  commandBusy=true;
+  const owner={school:command.school,id:command.student,role:'student'};
+  try{
+   const keywords=String(command.request).toLowerCase().match(/[a-z]+/g)?.filter(word=>studyVocabulary.has(word)).slice(0,25)??[];
+   check(keywords.length,'Try asking for a revision, performance or missed-class recovery plan.');
+   const answer=await config.reasoner.generate({
+    instructions:'Classify the requested academic action. Choose revision for upcoming deadlines, performance for grades, or recovery for missed classes. Select a timer action only for an explicit timer or focus request with the matching verb. Choose unsupported for unclear requests.',
+    context:{keywords},schema:{type:'object',required:['kind'],properties:{kind:{type:'string',enum:['revision','performance','recovery',...Object.keys(timerIntents),'unsupported']}}}
+   }) as {kind?:unknown}|null;
+   const kind=answer?.kind;
+   check(typeof kind==='string','The planner returned no action.');
+   const timer=Object.hasOwn(timerIntents,kind)?timerIntents[kind]:undefined;
+   if(timer)check(keywords.some((word:string)=>['timer','focus'].includes(word))&&timer.verbs.some(word=>keywords.includes(word)),'Specify the timer action you want.');
+   else check(['revision','performance','recovery'].includes(kind),'Try asking for a revision, performance or missed-class recovery plan.');
+   tx(()=>{
+    if(!get("SELECT 1 FROM ops_student_commands WHERE school=? AND id=? AND status='queued'",owner.school,command.id))return;
+    check(student(owner.school,owner.id),'Enrollment unavailable.',403);
+    const result=timer?studentCommand(owner,{request:timer.command}):requestPlan(owner,kind);
+    run("UPDATE ops_student_commands SET status='completed',actions=?,result=?,finished=? WHERE id=?",JSON.stringify([timer?{tool:kind}:{tool:'request-plan',kind}]),result.message,now(),command.id);
+    run('DELETE FROM ops_student_command_retries WHERE command=?',command.id);
+    notices(owner.school,null,owner.id,'command-completed',command.id,result.message);
+    ev(owner,'STUDENT_COMMAND_COMPLETED',command.id);
+   });
+  }catch(error){
+   tx(()=>{
+    const message=error instanceof OpsError?error.message:geminiFailure(error);
+    if(error instanceof GeminiError&&error.retryable&&command.attempts<2&&get("SELECT 1 FROM ops_student_commands WHERE id=? AND status='queued'",command.id)){
+     const attempts=Number(command.attempts)+1;
+     run('INSERT OR REPLACE INTO ops_student_command_retries VALUES (?,?,?,?)',command.id,attempts,new Date(Date.now()+attempts*60000).toISOString(),message);
+     return;
+    }
+    const updated=run("UPDATE ops_student_commands SET status='failed',result=?,finished=? WHERE id=? AND status='queued'",message,now(),command.id);
+    if(!updated.changes)return;
+    notices(owner.school,null,owner.id,'command-completed',command.id,message);
+    ev(owner,'STUDENT_COMMAND_FAILED',command.id);
+   });
+  }finally{commandBusy=false;}
  }
  function readNotice(a:Actor,studentId:string|null,input:Row){
   const updated=run('UPDATE ops_inbox SET seen=? WHERE id=? AND school=? AND member IS ? AND student IS ? AND seen IS NULL',now(),clean(input.id),a.school,studentId?null:a.id,studentId);
   if(updated.changes)ev(a,'NOTIFICATION_ACKNOWLEDGED',clean(input.id));return {ok:true};
  }
- function visibleFile(a:Actor|undefined,studentAccount:Row|undefined,key:string,agent=false){
+ function visibleFile(a:Actor|undefined,studentAccount:Row|undefined,key:string,agent=false):Row{
   const file=get('SELECT * FROM ops_files WHERE id=?',key);
   const school=a?.school??studentAccount?.school;
   check(file&&school===file.school,'File unavailable.',404);
@@ -1739,7 +1937,7 @@ export function createOperations(db:DatabaseSync,access:Access,config:Config={})
       const receiptText=`OFFICIAL FEE RECEIPT\nSchool: ${schoolName}\nStudent: ${pupil.name} (${pupil.identifier})\nClass: ${pupil.class}${pupil.section}\nFee Reference: ${fee.identifier}\nDate: ${fee.date}\nAmount: ${fee.currency} ${fee.amount}\nStatus: ${fee.status}\nGenerated: ${now()}\n`;
       return download(res,{name:'receipt-'+fee.identifier+'.txt',mime:'text/plain',data:Buffer.from(receiptText,'utf8')},false);
      }
-     if(route==='workspace')return send(200,studentView(account,validDate(date)?date:today(account.school)));
+     if(route==='workspace')return send(200,studentView(account,date&&validDate(date)?date:today(account.school)));
      throw new OpsError(404,'Unknown student operation.');
     }
     check(req.method==='POST','Method unavailable.',405);
@@ -2015,10 +2213,24 @@ export function createOperations(db:DatabaseSync,access:Access,config:Config={})
    let a=access.identity(req);check(a&&['principal','teacher'].includes(a.role),'Sign in as school staff.',401);
    const route=url.pathname.slice('/staff/api/ops/'.length);
    if(req.method==='GET'){
+    if(route==='diagnostics'){
+     principal(a);
+     const school=a.school;
+     return send(200,{
+      provider:config.providerStatus?.()??{state:'unconfigured'},
+      events:all('SELECT type,COUNT(*) count,MAX(seq) latest FROM ops_events WHERE school=? GROUP BY type',school),
+      workflows:all('SELECT id,kind,status,attempts,summary,updated FROM ops_workflow_runs WHERE school=? ORDER BY updated DESC LIMIT 30',school),
+      studyRuns:all('SELECT p.id,p.kind,r.status,r.attempts,r.next_at,r.error,r.updated FROM ops_local_study_runs r JOIN ops_student_plans p ON p.id=r.plan WHERE p.school=? ORDER BY r.updated DESC LIMIT 30',school),
+      coordinationReviews:get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='coord_local_reviews'")?all('SELECT r.event,r.type,r.status,r.outcome,r.updated,a.status agentStatus,a.model,a.recommendation,a.error,a.attempts FROM coord_local_reviews r LEFT JOIN coord_agent_reviews a ON a.event=r.event WHERE r.school=? ORDER BY r.updated DESC LIMIT 30',school).map(review=>({...review,outcome:json(review.outcome)})):[],
+      studentCommands:all('SELECT status,COUNT(*) count FROM ops_student_commands WHERE school=? GROUP BY status',school),
+      studentCommandRetries:all("SELECT r.attempts,r.next_at,r.error FROM ops_student_command_retries r JOIN ops_student_commands c ON c.id=r.command WHERE c.school=? AND c.status='queued' ORDER BY r.next_at LIMIT 20",school),
+      executions:all('SELECT id,operation,status,created FROM ops_agent_executions WHERE school=? ORDER BY created DESC LIMIT 30',school)
+     });
+    }
     if(route==='file')return download(res,visibleFile(a,undefined,url.searchParams.get('id')??''),url.searchParams.get('preview')==='1');
     if(route==='workspace'){
      const requested=url.searchParams.get('date');
-     return send(200,staffView(a,validDate(requested)?requested:today(a.school)));
+     return send(200,staffView(a,requested&&validDate(requested)?requested:today(a.school)));
     }
     throw new OpsError(404,'Unknown staff operation.');
    }
@@ -2131,5 +2343,5 @@ export function createOperations(db:DatabaseSync,access:Access,config:Config={})
    return send(500,{error:'The school operation could not be completed.'});
   }
  }
- return {handle,tick,stepWorkflows};
+ return {handle,tick,stepWorkflows,stepStudyPlans,stepCoverage,stepStudentCommands};
 }

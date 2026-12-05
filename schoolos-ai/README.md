@@ -13,7 +13,7 @@ npm ci
 npm start
 ```
 
-The default role chooser is [ClassWeave](http://127.0.0.1:4317). To enable SchoolPulse sample accounts and the Parent Portal, set `DEMO_MODE=true` and point `SCHOOLOS_DB` at a fresh test database before starting. Use the Staff and Student links to open the ClassWeave workspaces on the same server. For initial staff setup, set a local `STAFF_SETUP_KEY` before starting. The SchoolPulse parent sample records are separate from ClassWeave data imported through the Data Hub.
+Use `npm run demo` for the standalone setup described below. The Staff and Student links open workspaces on the same server. Outside demo mode, configure a first-principal setup key explicitly. The SchoolPulse sample parent records and ClassWeave Data Hub imports use separate datasets.
 
 | Development account | Mobile or password | Verification code |
 |---|---|---|
@@ -78,13 +78,21 @@ The local app uses demo sign-in, process-local sessions and synthetic data. Noti
 
 Sign in as Coordinator or Principal and open **Agent activity**. Existing attendance, academic, support and coverage actions enqueue agent work. **Review room use** and **Check finance records** launch authorized read-only runs. Teachers and parents cannot read run logs or approve a dispatch.
 
-### Gemini setup
+### Standalone localhost setup
 
-Copy `.env.example` to `.env` beside `package.json` if the file does not exist. Set `GEMINI_API_KEY` in `.env` and restart with `npm start`. An existing process environment variable takes precedence over the file. Optionally set `GEMINI_MODEL` to change the default model, `gemini-3.5-flash-lite`. Keep the key in server-side configuration. The existing Copilot provider configuration remains independent.
+Run these commands from the integrated checkout's `schoolos-ai` directory with Node.js 26 or later. Install dependencies once with `npm install` here. The repository root also has development dependencies used by the TypeScript check.
 
-Gemini receives a normalized event type and role-scoped evidence reduced to counts, booleans and statuses. The Parent Assistant sends only keywords from its school vocabulary and answers from the selected child's authorized records. An absent key, unavailable API or invalid structured response activates a labelled deterministic fallback.
+1. If there is no `.env`, copy `.env.example` to `.env`. Paste the Gemini API key after `GEMINI_API_KEY=`.
+2. Leave `GEMINI_MODEL=` blank to use `gemini-3.5-flash-lite`, or enter the exact Pro model ID enabled for your key. `npm run gemini:check` sends a synthetic structured request and reports the actual model or provider error. Run `npm run gemini:check -- --list` to list models reported by Gemini. A listed model can still reject generation due to account access or quota. An invalid or unavailable override remains visible as an error.
+3. Run `npm run demo` from either the integrated repository root or its `schoolos-ai` directory and open `http://127.0.0.1:4327` unless `PORT` overrides it. A fresh staff database prints a one-time setup code for the first principal in the local terminal. Existing schools use their existing sign-ins. Staff, student, family and local workers run in the same server. Demo mode requires loopback.
 
-To verify live execution, open **Agent activity**, select **Review room use**, and inspect the Master Orchestrator and Resource Management entries in the resulting trace. A Gemini label on a completed stage indicates it accepted a provider response. Check the server log when a stage reports deterministic fallback. For HTTP 404, confirm the configured model supports `generateContent` and is available to your Google project. Google recommends `gemini-3.5-flash-lite` in place of `gemini-2.5-flash`. [Google model deprecations](https://aistudio.google.com/docs/deprecations#gemini-2.5-flash-models)
+The default database is `data/classweave-local-demo.db`. Standalone startup detects an existing temporary `classweave-combined-*.db` configuration and creates an integrity-checked SQLite copy in `data/classweave-local-<digest>.db`. Later starts reuse that permanent file. The original and the existing `.env` are preserved. Explicit non-temporary `SCHOOLOS_DB` paths are used directly. From `schoolos-ai`, use `npm run db:backup -- <new-path>` for a separate copy of the database identified by `SCHOOLOS_DB`. To back up a migrated database, set `SCHOOLOS_DB` in that terminal to the permanent path before running the backup command.
+
+The server shares one Gemini client across the existing graph, Parent Assistant, teacher planner, optional Data Hub schema suggestions, coverage ranking and student plan prioritization. The Data Hub sends allowlisted header terms. Coverage sends candidate workload counts. Student plan prioritization sends coarse evidence signals and task indexes. The validated task text is composed locally. Coverage stays subject to principal review and the substitute's response. A student must approve a study proposal before tasks are added. The local free-form study assistant can route requests into revision, performance and missed-class plans. Requests that need other actions use the existing explicit tools or review screens. The student queue persists provider retries and reports a failed plan after the retry limit. Coverage explicitly records a rule-based ranking in its workflow history when Gemini cannot rank candidates.
+
+Deadline, delegation, and failed delivery checks run against school-scoped records with targeted review messages. The local LangGraph specialist reads the persisted check result and can select only an allowed recommendation. Principal Workflow Activity displays the recommendation, model and queue status. An expired worker lease resumes after restart and retryable provider failures use bounded backoff. Recorded absences, assignment grades and published examination changes queue scoped study proposals in local demo mode. Review outcomes appear at `/staff/api/ops/diagnostics` in a principal session alongside provider status, event counts, operational workflows, study runs and recorded executions. SchoolPulse sample family accounts and imported ClassWeave records are separate datasets.
+
+For demo use, external service access is enabled only with `SCHOOL_AGENT_MODE=external`. Deployments outside demo mode still use their configured integration credentials. `SCHOOL_AGENT_SCHOOL_ID` and `SCHOOL_AGENT_TOKEN` connect the external school feed. `PARENT_INTEGRATION_TOKEN` protects the separately configured parent integration API. The legacy assistant also supports explicitly configured `SCHOOLOS_MODEL_URL`, `SCHOOLOS_MODEL_KEY` and `SCHOOLOS_MODEL`. The standalone mode requires none of those settings. Deployments without demo mode retain the explicit first-principal setup key.
 
 ### Agents and tools
 

@@ -4,7 +4,12 @@
   "type": "module",
   "scripts": {
     "start": "node --env-file-if-exists=.env server.ts",
-    "test": "node --test *.test.ts"
+    "test": "node --test *.test.ts",
+    "demo": "node --env-file-if-exists=.env server.ts --demo",
+    "build": "tsc --noEmit",
+    "typecheck": "tsc --noEmit",
+    "gemini:check": "node --env-file-if-exists=.env gemini-check.ts",
+    "db:backup": "node --env-file-if-exists=.env db-backup.ts"
   },
   "engines": {
     "node": ">=26"

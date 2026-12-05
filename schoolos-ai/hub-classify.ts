@@ -1,11 +1,10 @@
 
-import {GeminiReasoner} from './agents-model.ts';
+import type {Reasoner} from './agents-model.ts';
 import {kinds,schemas,type Block,type Kind} from './hub-data.ts';
 
 const vocabulary=new Set('student staff teacher employee admission register record identifier id number no code given family full name pupil class grade standard section division subject course qualification degree date academic enrollment enrolled classroom room lab absence absent status attendance period slot examination exam evaluation test score mark marks points maximum total obtained schedule day weekday start end time amount fee currency invoice payment transport paid asset stock resource quantity inventory location category kind type assignment lesson plan title syllabus curriculum note notes description instruction department guardian parent'.split(' '));
-export function configuredClassifier(){
- if(process.env.HUB_GEMINI_SCHEMA!=='true'||!process.env.GEMINI_API_KEY)return undefined;
- const model=new GeminiReasoner(process.env.GEMINI_API_KEY,process.env.GEMINI_MODEL);
+export function configuredClassifier(model?:Reasoner){
+ if(!model)return undefined;
  return async(block:Block)=>{
   const headers=block.headers.map((header,index)=>({index,tokens:header.toLowerCase().split(/[^a-z]+/).filter(token=>vocabulary.has(token)).slice(0,8)}));
   if(headers.filter(h=>h.tokens.length).length<2)return;

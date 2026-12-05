@@ -1,10 +1,10 @@
 .parent-mode {
-  --portal-navy: #10263f;
-  --portal-teal: #0b756e;
-  --portal-text: #172b45;
-  --portal-muted: #52657b;
-  --portal-border: #e1e9f0;
-  background: #f6f8fc;
+  --portal-navy: #173b33;
+  --portal-teal: #355747;
+  --portal-text: #25382f;
+  --portal-muted: #52665b;
+  --portal-border: #dae3d8;
+  background: #faf8f3;
   color: var(--portal-text);
 }
 .parent-mode .shell { --sidebar-width: 248px; grid-template-columns: var(--sidebar-width) minmax(0, 1fr); transition: grid-template-columns .18s ease; }
@@ -291,3 +291,27 @@
 .family-access { display: flex; flex-wrap: wrap; gap: 9px 16px; }
 .family-access label { display: inline-flex; align-items: center; gap: 6px; }
 .family-access input { display: inline; width: auto; margin: 0; }
+
+/* Match the ClassWeave staff and student surfaces while keeping the family layout. */
+.family-entry { border-color: #dae3d8; background: #fffdfa; }
+.family-entry .login-art { background: #173b33; color: #fffdf5; }
+.family-entry .login-art p { color: #d4e6d9; }
+.family-entry .btn.primary, .parent-mode .btn.primary { background: #355747; border-color: #355747; color: #fffdf5; }
+.family-entry .btn.primary:hover, .parent-mode .btn.primary:hover { background: #254438; border-color: #254438; }
+.family-entry :focus-visible, .parent-mode :focus-visible { outline: 2px solid #564683; outline-offset: 3px; }
+.parent-mode .portal-card, .parent-mode .portal-metric, .parent-mode #top { background: #fffdfa; }
+.parent-mode .portal-card > header { border-color: #e8ece3; }
+.parent-mode .portal-hero { background: #173b33; box-shadow: none; }
+.parent-mode .portal-hero::after { display: none; }
+.parent-mode .portal-hero .portal-hero-button { background: #e5eddf; border-color: #e5eddf; color: #25382f; }
+.parent-mode .portal-school { background: #294940; border-color: #466458; }
+.parent-mode .portal-school > span { background: #3d6052; color: #fffdf5; }
+.parent-mode .portal-brand > span { background: #dbe7dc; color: #173b33; }
+.parent-mode #portal-nav button { color: #e2ebe3; }
+.parent-mode #portal-nav button:hover, .parent-mode .portal-collapse-toggle:hover { background: #2d5449; }
+.parent-mode #portal-nav button[aria-current="page"] { background: #dbe7dc; border-color: #dbe7dc; color: #25382f; }
+.parent-mode #portal-nav button[aria-current="page"] svg { color: #355747; }
+.parent-mode .portal-nav-group + .portal-nav-group { border-color: #466458; }
+.parent-mode .portal-menu-toggle { background: #294940; border-color: #709184; }
+.portal-workspaces { display: block; padding: 9px; border-radius: 6px; color: #355747; font-size: 13px; }
+.portal-workspaces:hover { background: #edf2eb; }

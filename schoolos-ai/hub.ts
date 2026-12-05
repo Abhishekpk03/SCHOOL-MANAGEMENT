@@ -1,3 +1,4 @@
+import type {Reasoner} from './agents-model.ts';
 import {configuredClassifier} from './hub-classify.ts';
 
 import type {IncomingMessage,ServerResponse} from 'node:http';
@@ -33,7 +34,7 @@ export function extractionJob(name:string,bytes:Buffer){
   worker.once('exit',code=>{clearTimeout(timer);if(code)reject(Error('Extraction process stopped.'));});
  });
 }
-export function createHub(db:DatabaseSync,access:Access,options:{hosts?:string[];request?:typeof retrieve}={}){
+export function createHub(db:DatabaseSync,access:Access,options:{hosts?:string[];request?:typeof retrieve;reasoner?:Reasoner}={}){
  db.exec(readFileSync(new URL('./hub-schema.sql',import.meta.url),'utf8'));
  const get=(sql:string,...args:SQLInputValue[])=>db.prepare(sql).get(...args) as Row|undefined;
  const all=(sql:string,...args:SQLInputValue[])=>db.prepare(sql).all(...args) as Row[];
@@ -63,7 +64,7 @@ export function createHub(db:DatabaseSync,access:Access,options:{hosts?:string[]
   event(a,'SOURCE_SAVED',key,{bytes:blob.length});return {id:key,duplicate:false};
  }
  const allowed=options.hosts??[], request=options.request??retrieve;
- const classify=configuredClassifier();
+ const classify=configuredClassifier(options.reasoner);
  const exists=(school:string,kind:'students'|'teachers',value:string)=>get('SELECT 1 FROM hub_'+kind+' WHERE school=? AND identifier=? AND archived=0',school,value);
  const visibleFiles=(a:Actor)=>all('SELECT id,school,uploader,name,mime,bytes,checksum,staff_attachment,source,previous,description,folder,state,created,updated,archived,error FROM hub_files WHERE school=? AND (?=1 OR uploader=?) ORDER BY created DESC LIMIT 200',a.school,a.role==='principal'?1:0,a.id).filter(f=>read(a,f));
  function fileFor(a:Actor,key:unknown){

@@ -7,11 +7,12 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createStaffPlatform} from './staff.ts';
 import {createHub} from './hub.ts';
+import {GeminiError,GeminiReasoner,type Reasoner} from './agents-model.ts';
 import {createOperations} from './operations.ts';
 
 test('Phase 6 student workspace, personal intelligence, and agent workflows',{timeout:30000},async()=>{
  const folder=await mkdtemp(join(tmpdir(),'school-phase6-'));
- const config={school:'',token:'isolated-phase6-agent-token-0001'};
+ const config:{school:string;token:string;reasoner?:Reasoner;localStudyEvents?:boolean}={school:'',token:'isolated-phase6-agent-token-0001'};
  const pwd='fixture-password-only';
  async function launch(){
   const db=new DatabaseSync(join(folder,'test.db'));
@@ -107,6 +108,54 @@ test('Phase 6 student workspace, personal intelligence, and agent workflows',{ti
   await expect(s2(st+'review-plan',{id:localPlan.id,action:'accept'}),404);
   await expect(s1(st+'review-plan',{id:localPlan.id,action:'accept'}));
   assert.ok((await expect(s1(st+'workspace'))).tasks.some((row:any)=>row.title===proposed.tasks[0]));
+  let unavailable=true;
+  const live=process.env.CLASSWEAVE_LIVE_FIXTURES==='1'&&process.env.GEMINI_API_KEY
+   ?new GeminiReasoner(process.env.GEMINI_API_KEY,process.env.GEMINI_MODEL):undefined;
+  config.reasoner={name:live?.name??'Gemini transport fixture',async generate(input){
+   assert.deepEqual(Object.keys(input.context as object),['kind','steps']);
+   if(unavailable)throw new GeminiError('Gemini returned HTTP 429.',true);
+   return live?live.generate(input):{order:[0]};
+  }};
+  const queued=await expect(s1(st+'command',{request:'Request a recovery plan'}));
+  await app.ops.stepStudyPlans();
+  assert.equal(app.db.prepare('SELECT status FROM ops_local_study_runs WHERE plan=?').get(queued.id)?.status,'retrying');
+  assert.equal((await expect(s1(st+'workspace'))).plans.find((row:any)=>row.id===queued.id).status,'requested');
+  assert.equal((await expect(s2(st+'workspace'))).plans.some((row:any)=>row.id===queued.id),false);
+  await app.close();app=await launch();
+  unavailable=false;
+  app.db.prepare('UPDATE ops_local_study_runs SET next_at=? WHERE plan=?').run(new Date(0).toISOString(),queued.id);
+  await app.ops.stepStudyPlans();
+  await app.ops.stepStudyPlans();
+  assert.equal(app.db.prepare('SELECT status FROM ops_local_study_runs WHERE plan=?').get(queued.id)?.status,'completed');
+  if(live)assert.equal(live.status().state,'ready');
+  assert.equal((await expect(s1(st+'workspace'))).plans.find((row:any)=>row.id===queued.id).status,'proposed');
+  await expect(s2(st+'review-plan',{id:queued.id,action:'accept'}),404);
+  await expect(s1(st+'review-plan',{id:queued.id,action:'decline'}));
+  config.reasoner={name:'Gemini routing fixture',async generate(input){
+   assert.deepEqual(input.context,{keywords:['help','missed','class']});
+   return {kind:'recovery'};
+  }};
+  await expect(s1(st+'command',{request:'Can you help me get caught up on a missed class?'}));
+  await app.ops.stepStudentCommands();
+  assert.equal(app.db.prepare("SELECT status FROM ops_student_commands WHERE request LIKE '%missed class%'").get()?.status,'completed');
+  const requested=(await expect(s1(st+'workspace'))).plans.find((row:any)=>row.status==='requested');
+  assert.equal(requested.kind,'recovery');
+  await expect(s1(st+'review-plan',{id:requested.id,action:'accept'}),409);
+  const prompt='Could you start my focus timer now?';
+  await expect(s1(st+'command',{request:prompt}));
+  config.reasoner={name:'Gemini routing fixture',async generate(){throw new GeminiError('Gemini returned HTTP 429.',true);}};
+  await app.ops.stepStudentCommands();
+  const timerCommand=app.db.prepare('SELECT id,status FROM ops_student_commands WHERE request=?').get(prompt)!;
+  assert.equal(timerCommand.status,'queued');
+  assert.equal(app.db.prepare('SELECT attempts FROM ops_student_command_retries WHERE command=?').get(timerCommand.id)?.attempts,1);
+  app.db.prepare('UPDATE ops_student_command_retries SET next_at=? WHERE command=?').run(new Date(0).toISOString(),timerCommand.id);
+  config.reasoner={name:'Gemini routing fixture',async generate(input){
+   assert.deepEqual(input.context,{keywords:['start','focus','timer']});
+   return {kind:'start-timer'};
+  }};
+  await app.ops.stepStudentCommands();
+  assert.equal((await expect(s1(st+'workspace'))).timer.status,'running');
+  assert.notEqual((await expect(s2(st+'workspace'))).timer.status,'running');
   config.school=ws0.schoolId;
 
   // 4. General academic question with attachment + teacher reply + follow-up
@@ -152,6 +201,13 @@ test('Phase 6 student workspace, personal intelligence, and agent workflows',{ti
   const req1=await expect(s1(st+'request',{kind:'academic support',reference:date,message:'Need extra worksheet'}));
   await expect(s1(st+'request',{action:'cancel',id:req1.id}));
   assert.equal((await expect(s1(st+'workspace'))).requests.find((r:any)=>r.id===req1.id).status,'cancelled');
+  config.school='';
+  config.localStudyEvents=true;
+  app.ops.stepWorkflows();
+  app.ops.stepWorkflows();
+  const absencePlans=app.db.prepare(`SELECT p.student,p.kind FROM ops_plan_triggers t
+    JOIN ops_events e ON e.id=t.event JOIN ops_student_plans p ON p.id=t.plan WHERE e.type='STUDENT_ABSENT'`).all();
+  assert.deepEqual(absencePlans.map(row=>[row.student,row.kind]),[['S1','recovery']]);
  }finally{
   await app.close();await rm(folder,{recursive:true,force:true});
  }

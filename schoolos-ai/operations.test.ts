@@ -9,9 +9,11 @@ import {join} from 'node:path';
 import {createStaffPlatform} from './staff.ts';
 import {createHub} from './hub.ts';
 import {createOperations} from './operations.ts';
-import type {Reasoner} from './agents-model.ts';
+import {GeminiReasoner,type Reasoner} from './agents-model.ts';
+import {createCoordination} from './coordination.ts';
+import {createCoordinationAgent} from './coordination-agent.ts';
 
-test('Phase 3 HTTP workflow scopes students, serializes simultaneous acceptance, and persists an override',{timeout:30000},async()=>{
+test('Phase 3 HTTP workflow scopes students, serializes simultaneous acceptance, and persists an override',{timeout:60000},async()=>{
  const folder=await mkdtemp(join(tmpdir(),'school-operations-'));
  const config:{school:string;token:string;reasoner?:Reasoner}={school:'',token:'isolated-fixture-agent-token-only'};
  const pwd='fixture-password-only';
@@ -20,7 +22,7 @@ test('Phase 3 HTTP workflow scopes students, serializes simultaneous acceptance,
   const staff=createStaffPlatform(db,{setupKey:'isolated-operations-fixture'}),hub=createHub(db,staff),ops=createOperations(db,staff,config);
   const server=createServer(async(req,res)=>{
    const url=new URL(req.url??'/','http://localhost');
-   const assets:Record<string,string>={'/student/':'student.html','/student/ui.js':'student.js','/staff/ui.css':'staff.css','/staff/hub.css':'hub.css','/staff/operations.css':'operations.css'};
+   const assets:Record<string,string>={'/review-dialog.js':'review-dialog.js','/review-dialog.css':'review-dialog.css','/student/':'student.html','/student/ui.js':'student.js','/staff/ui.css':'staff.css','/staff/hub.css':'hub.css','/staff/operations.css':'operations.css'};
    if(assets[url.pathname]){
     const file=assets[url.pathname];res.setHeader('Content-Type',file.endsWith('.css')?'text/css':file.endsWith('.js')?'text/javascript':'text/html');
     res.end(await readFile(new URL('./public/'+file,import.meta.url)));return;
@@ -289,7 +291,31 @@ test('Phase 3 HTTP workflow scopes students, serializes simultaneous acceptance,
   await expect(absent(op+'instruction',{action:'attendance',period:own.timetable[2].identifier,date,student:'0001',status:'absent'}));
   const manual=await expect(master(op+'run-workflow',{kind:'attendance'}));
   await app.close();app=await launch();
-  app.ops.stepWorkflows();app.ops.stepWorkflows();
+  const externalSchool=config.school;
+  let coverageCalls=0;
+  config.school='';
+  const live=process.env.CLASSWEAVE_LIVE_FIXTURES==='1'&&process.env.GEMINI_API_KEY
+   ?new GeminiReasoner(process.env.GEMINI_API_KEY,process.env.GEMINI_MODEL):undefined;
+  config.reasoner={name:live?.name??'Gemini coverage transport fixture',async generate(input){
+   coverageCalls++;
+   const slots=input.context as {slot:number;loads:number[]}[];
+   assert.ok(slots.every(slot=>slot.loads.every(Number.isInteger)));
+   return live?live.generate(input):{slots:slots.map(slot=>({slot:slot.slot,order:slot.loads.map((_,index)=>index)}))};
+  }};
+  app.ops.stepWorkflows();
+  await app.ops.stepCoverage();
+  await app.ops.stepCoverage();
+  assert.equal(coverageCalls,1);
+  if(live){
+   assert.equal(live.status().state,'ready');
+   assert.ok(app.db.prepare("SELECT 1 FROM ops_workflow_steps WHERE summary LIKE 'Gemini%ranked eligible substitutes%'").get());
+  }
+  config.school=externalSchool;
+  delete config.reasoner;
+  app.ops.stepWorkflows();
+  const diagnostics=await expect(master(op+'diagnostics'));
+  assert.ok(diagnostics.workflows.some((row:any)=>row.kind==='coverage'&&row.status==='awaiting-approval'));
+  await expect(absent(op+'diagnostics'),403);
   const activities=(await expect(master(op+'workspace'))).workflows;
   assert.ok(activities.some((row:any)=>row.id===manual.id&&row.status==='completed'));
   assert.equal(activities.filter((row:any)=>row.kind==='coverage'&&row.source==='event').length,1);
@@ -345,11 +371,37 @@ test('Phase 3 HTTP workflow scopes students, serializes simultaneous acceptance,
   assert.ok(!(await expect(s2(st+'workspace'))).notices.some((n:any)=>n.kind==='fee-update'));
   await expect(s2(st+'command',{request:'Query fee fee-test: What is this for?'}),404);
   await expect(s1(st+'command',{request:'Query fee fee-test: What is this for?'}));
+  const coordination=createCoordination(app.db,{session:()=>undefined});
+  for(let batch=0;batch<4;batch++)coordination.stepReviews();
+  const nativeEvents=['ATTENDANCE_RECORDED','ASSIGNMENT_GRADED','TIMETABLE_UPDATED'];
+  const active=new Set(app.db.prepare("SELECT DISTINCT type FROM coord_local_reviews WHERE status='checked'").all().map(row=>row.type));
+  for(const type of nativeEvents)assert.ok(active.has(type),type);
+  const calls:string[]=[];
+  const liveSpecialists=process.env.CLASSWEAVE_LIVE_NATIVE==='1'
+   ?new GeminiReasoner(process.env.GEMINI_API_KEY??'',process.env.GEMINI_MODEL):undefined;
+  const liveCompleted=new Set<string>();
+  const specialistWorker=createCoordinationAgent(app.db,{name:'Fixture coordination provider',async generate(input){
+   assert.doesNotMatch(JSON.stringify(input.context),/Fixture Student|0001|0002/);
+   calls.push(input.instructions);
+   const specialist=['Attendance','Academic Performance','Timetable'].find(name=>input.instructions.startsWith('You are the '+name+' specialist.'));
+   if(liveSpecialists&&specialist&&!liveCompleted.has(specialist)){
+    const reply=await liveSpecialists.generate(input);
+    liveCompleted.add(specialist);
+    return reply;
+   }
+   return {action:input.schema.properties!.action.enum![0]};
+  }});
+  for(let batch=0;batch<30;batch++)await specialistWorker.step();
+  const completedReviews=app.db.prepare("SELECT DISTINCT r.type FROM coord_agent_reviews a JOIN coord_local_reviews r ON r.event=a.event WHERE a.status='completed'").all();
+  for(const type of nativeEvents)assert.ok(completedReviews.some(row=>row.type===type),type);
+  assert.ok(calls.length>=nativeEvents.length);
+  if(liveSpecialists)assert.equal(liveCompleted.size,3);
   if(process.env.STUDENT_BROWSER_TEST_MODULE){
    const {chromium}=await import(process.env.STUDENT_BROWSER_TEST_MODULE);
    const browser=await chromium.launch({executablePath:process.env.STUDENT_BROWSER_EXECUTABLE,headless:true});
    try{
     const page=await browser.newPage();
+    page.setDefaultTimeout(6000);
     const errors:string[]=[];page.on('pageerror',(e:Error)=>errors.push(e.message));
     await page.goto(app.url+'/student/');
     await page.getByLabel('School name').fill('Fixture School');

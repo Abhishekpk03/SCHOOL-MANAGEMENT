@@ -31,7 +31,7 @@ export function createParentPortal({ api, esc: e, icon, toast, onSignOut, onExpi
     const page = menu.find(([id]) => id === s.page)?.[2] ?? 'Dashboard';
     const position = side.querySelector('#portal-nav')?.scrollTop ?? 0;
     document.body.classList.toggle('portal-collapsed', s.collapsed);
-    side.innerHTML = `<a href="#dashboard" class="portal-brand" data-portal-page="dashboard" aria-label="SchoolPulse AI Dashboard"><span>${icon('school', 22)}</span><div>SchoolPulse <b>AI</b><small>Parent Portal</small></div></a>
+    side.innerHTML = `<a href="#dashboard" class="portal-brand" data-portal-page="dashboard" aria-label="ClassWeave Parent Dashboard"><span>${icon('school', 22)}</span><div>ClassWeave<small>Parent workspace</small></div></a>
       <button class="portal-menu-toggle" type="button" data-portal-menu aria-controls="portal-nav" aria-expanded="${s.menuOpen}" aria-label="Toggle parent navigation">${icon('menu', 23)}</button>
       <div class="portal-school"><span>A</span><div><strong>Arbor Valley School</strong><small>Bengaluru campus</small></div></div>
       <nav id="portal-nav" class="${s.menuOpen ? 'open' : ''}" aria-label="Parent portal">${navGroups.map(group => `<div class="portal-nav-group">${group.map(([id, symbol, title]) =>
@@ -46,6 +46,7 @@ export function createParentPortal({ api, esc: e, icon, toast, onSignOut, onExpi
           <button type="button" class="portal-account" data-portal-profile aria-expanded="${s.profileOpen}" aria-controls="portal-account-actions" aria-label="Account menu for ${e(s.name)}"><span>${e(initials(s.name))}</span><span>${e(s.name)}<small>Parent</small></span>${icon('down', 14)}</button>
           <div id="portal-account-actions" class="portal-account-actions" ${s.profileOpen ? '' : 'hidden'}>
             <button type="button" data-portal-page="settings">${icon('gear', 17)} Account settings</button>
+            <a class="portal-workspaces" href="/">All workspaces</a>
             <button type="button" data-portal-page="logout">${icon('logout', 17)} Logout</button>
           </div>
         </div>
@@ -274,7 +275,7 @@ export function createParentPortal({ api, esc: e, icon, toast, onSignOut, onExpi
       if (state) return;
       document.body.classList.remove('signed-out');
       document.body.classList.add('parent-mode');
-      document.title = 'Parent Portal | SchoolPulse AI';
+      document.title = 'Parent workspace | ClassWeave';
       state = { name: identity.name, page: 'dashboard', children: [], child: '', data: null, sequence: 0,
         month: '', examMonth: '', examDay: '', feeYear: '', scheduleDay: '', homeworkSubject: '', notificationView: 'all',
         profileOpen: false, collapsed: false, weekMode: false, chat: [], error: '', menuOpen: false, loading: false, saving: false, asking: false };
@@ -283,7 +284,7 @@ export function createParentPortal({ api, esc: e, icon, toast, onSignOut, onExpi
     reset() {
       state = undefined;
       main.removeAttribute('aria-busy');
-      if (document.body.classList.contains('parent-mode')) document.title = 'SchoolPulse AI | School operations';
+      if (document.body.classList.contains('parent-mode')) document.title = document.defaultView?.location.pathname==='/parent/'?'Parent sign-in | ClassWeave':'Practice accounts | ClassWeave';
       document.body.classList.remove('parent-mode', 'portal-collapsed');
     }
   };

@@ -1,10 +1,13 @@
 import {createOperations} from './operations.ts';
 import {createInstitutional} from './institutional.ts';
 import {createCoordination} from './coordination.ts';
+import {createCoordinationAgent} from './coordination-agent.ts';
+import {databasePath} from './local-database.ts';
 import {createHub} from './hub.ts';
 import {createStaffPlatform} from './staff.ts';
 import {createServer, type IncomingMessage, type ServerResponse} from 'node:http';
 import {readFile,mkdir} from 'node:fs/promises';
+import {randomBytes} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {people,timetable,leave,entry,propose,approve,respond,type Case,type Support,type Period} from './workflow.ts';
 
@@ -21,19 +24,20 @@ const sessionTtl=8*3600000;
 const demoOtp='123456';
 const parentLoginError='Mobile number or verification code is incorrect, or the account is inactive.';
 const unavailableDemoAccount='This demo parent account is unavailable. Select an active account.';
-const demo=process.env.DEMO_MODE==='true';
+const demo=process.env.DEMO_MODE==='true'||(import.meta.main&&process.argv.includes('--demo'));
+if(demo&&process.env.BIND_HOST&&process.env.BIND_HOST!=='127.0.0.1')throw Error('The ClassWeave demo requires 127.0.0.1.');
 const sessions=createSessions(sessionTtl);
 setInterval(sessions.prune,60000).unref();
-const port=Number(process.env.PORT??4317);
+const port=Number(process.env.PORT??(demo?4327:4317));
 const origin='http://127.0.0.1:'+port;
 const configuredOrigin=process.env.SCHOOLOS_ORIGIN;
 // The standalone server is a localhost demo. Respect an explicit runtime mode or deployment origin.
 if(import.meta.main&&!process.env.NODE_ENV&&(!configuredOrigin||configuredOrigin===origin||configuredOrigin==='http://localhost:'+port)){
  process.env.NODE_ENV='development';
 }
-const mode=process.env.SCHOOLOS_MODEL_URL && process.env.SCHOOLOS_MODEL_KEY?'Configured model':'Demo planner';
+const legacyModel=Boolean(process.env.SCHOOLOS_MODEL_URL && process.env.SCHOOLOS_MODEL_KEY);
 await mkdir('data',{recursive:true});
-const db=new DatabaseSync(process.env.SCHOOLOS_DB ?? 'data/schoolos.db');
+const db=new DatabaseSync(await databasePath(process.env.SCHOOLOS_DB,demo&&import.meta.main));
 db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS workspace(id INTEGER PRIMARY KEY, data TEXT NOT NULL)');
 const load=db.prepare('SELECT data FROM workspace WHERE id=1');
 const save=db.prepare('INSERT INTO workspace VALUES (1,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data');
@@ -53,11 +57,13 @@ function write<T>(role:Role, fn:(state:State)=>T){
 const snapshot=():State=>{const state:State=JSON.parse(String(load.get()!.data));state.school??=structuredClone(initial.school!);return state;};
 const geminiKey=process.env.GEMINI_API_KEY?.trim();
 let model:GeminiReasoner|undefined;
+let modelError:string|undefined;
 if(geminiKey){
  try{model=new GeminiReasoner(geminiKey,process.env.GEMINI_MODEL);}
- catch(error){console.warn('Gemini configuration failed: '+geminiFailure(error));}
+ catch(error){modelError=geminiFailure(error);console.warn('Gemini configuration failed: '+modelError);}
 }
 const runtime=createAgentRuntime(db,snapshot,model);
+const mode=model?.name??(legacyModel?'Configured alternate model':'Rule-based planner');
 const family=demo?createParentService(createParentRecords(db),snapshot,write):undefined;
 const staffOrigin=process.env.STAFF_PUBLIC_ORIGIN;
 if(staffOrigin&&(!staffOrigin.startsWith('https://')||new URL(staffOrigin).origin!==staffOrigin))throw Error('STAFF_PUBLIC_ORIGIN must be an HTTPS origin with no path.');
@@ -65,19 +71,37 @@ const lanOrigins=(process.env.STAFF_LAN_ORIGINS??'').split(',').map(value=>value
 const isPrivateIPv4=(ip:string)=>{const [a,b]=ip.replace(/^::ffff:/,'').split('.').map(Number);return a===10||a===172&&b>=16&&b<=31||a===192&&b===168||a===127||ip==='::1';};
 if(lanOrigins.some(value=>{const url=new URL(value);return url.origin!==value||url.protocol!=='http:'||!isPrivateIPv4(url.hostname);}))throw Error('STAFF_LAN_ORIGINS must contain explicit private HTTP origins without paths.');
 if(process.env.BIND_HOST&&process.env.BIND_HOST!=='127.0.0.1'&&!staffOrigin&&!lanOrigins.length&&process.env.STAFF_LOOPBACK_TEST!=='1')throw Error('Configure STAFF_PUBLIC_ORIGIN or private STAFF_LAN_ORIGINS before exposing the server.');
-const staffPlatform=createStaffPlatform(db,{setupKey:process.env.STAFF_SETUP_KEY,publicOrigin:staffOrigin,allowLoopbackAliases:process.env.STAFF_LOOPBACK_TEST==='1',lanOrigins});
-const hub=createHub(db,staffPlatform,{hosts:(process.env.HUB_SOURCE_HOSTS??'').split(',').map(host=>host.trim().toLowerCase()).filter(Boolean)});
-const operations=createOperations(db,staffPlatform,{school:process.env.SCHOOL_AGENT_SCHOOL_ID,token:process.env.SCHOOL_AGENT_TOKEN,maxPeriods:Number(process.env.SCHOOL_MAX_PERIODS)||8,reasoner:model});
-const institutional=createInstitutional(db,staffPlatform,{school:process.env.SCHOOL_AGENT_SCHOOL_ID,token:process.env.SCHOOL_AGENT_TOKEN,parentToken:process.env.PARENT_INTEGRATION_TOKEN});
-const coordination=createCoordination(db,staffPlatform,{school:process.env.SCHOOL_AGENT_SCHOOL_ID,token:process.env.SCHOOL_AGENT_TOKEN});
+const hasStaffSchool=Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='staff_schools'").get())&&Boolean(db.prepare('SELECT 1 FROM staff_schools LIMIT 1').get());
+const generatedSetupKey=import.meta.main&&demo&&!hasStaffSchool&&!process.env.STAFF_SETUP_KEY?randomBytes(24).toString('base64url'):undefined;
+if(generatedSetupKey)console.log('First principal setup code (local use only): '+generatedSetupKey);
+const staffPlatform=createStaffPlatform(db,{setupKey:process.env.STAFF_SETUP_KEY||generatedSetupKey,publicOrigin:staffOrigin,allowLoopbackAliases:process.env.STAFF_LOOPBACK_TEST==='1',lanOrigins});
+const hub=createHub(db,staffPlatform,{reasoner:demo||process.env.HUB_GEMINI_SCHEMA==='true'?model:undefined,hosts:(process.env.HUB_SOURCE_HOSTS??'').split(',').map(host=>host.trim().toLowerCase()).filter(Boolean)});
+const externalMode=!demo||process.env.SCHOOL_AGENT_MODE==='external';
+const agentScope=externalMode?{school:process.env.SCHOOL_AGENT_SCHOOL_ID,token:process.env.SCHOOL_AGENT_TOKEN}:{};
+const operations=createOperations(db,staffPlatform,{...agentScope,localStudyEvents:demo,maxPeriods:Number(process.env.SCHOOL_MAX_PERIODS)||8,reasoner:model,providerStatus:()=>model?.status()??{state:modelError?'error':'missing-key',lastError:modelError}});
+const institutional=createInstitutional(db,staffPlatform,{...agentScope,parentToken:externalMode?process.env.PARENT_INTEGRATION_TOKEN:undefined});
+const coordination=createCoordination(db,staffPlatform,agentScope);
+const coordinationAgent=createCoordinationAgent(db,model);
 const operationsTimer=setInterval(()=>{try{operations.tick();}catch{console.error('School operation retry scheduled.');}},3500).unref();
 const hubTimer=setInterval(()=>{void hub.step().catch(()=>console.error('Data Hub worker temporarily unavailable.'));},1200).unref();
-const workflowTimer=setInterval(()=>{try{operations.stepWorkflows();}catch{console.error('School workflow worker will retry.');}},1800).unref();
+const workflowTimer=setInterval(()=>{try{operations.stepWorkflows();coordination.stepReviews();}catch{console.error('School workflow worker will retry.');}},1800).unref();
+const coordinationTimer=setInterval(()=>{void coordinationAgent.step().catch(()=>console.error('Coordination specialist queue will retry.'));},2500).unref();
+const studyTimer=setInterval(()=>{void operations.stepStudyPlans().catch(()=>console.error('Study planning worker will retry.'));void operations.stepCoverage().catch(()=>console.error('Coverage worker will retry.'));void operations.stepStudentCommands().catch(()=>console.error('Student command worker will retry.'));},1800).unref();
 const attachmentBodyLimit=Math.ceil(uploadLimit/3)*4+16000;
 const demoTimer=demo?setInterval(()=>{void runtime.step().catch(()=>console.error('Agent queue temporarily unavailable.'));},850).unref():undefined;
 async function chooseTools(goal:string){
  const tools=['get_affected_periods','get_staff_availability','find_valid_substitutes'];
- if(mode==='Demo planner') return tools;
+ if(model){
+  try{
+   const output=await model.generate({
+    instructions:'Select the order of the three allowed read-only coverage tools. Include each exactly once.',
+    context:{tools},schema:{type:'array',items:{type:'string',enum:tools}}
+   });
+   if(Array.isArray(output)&&output.length===tools.length&&new Set(output).size===tools.length&&output.every(tool=>tools.includes(tool)))return output as string[];
+  }catch(error){console.warn('Coverage investigation uses rule-based tool order: '+geminiFailure(error));}
+  return tools;
+ }
+ if(!legacyModel) return tools;
  const response=await fetch(process.env.SCHOOLOS_MODEL_URL!,{method:'POST',signal:AbortSignal.timeout(12000),
  headers:{Authorization:'Bearer '+process.env.SCHOOLOS_MODEL_KEY,'Content-Type':'application/json'},
  body:JSON.stringify({model:process.env.SCHOOLOS_MODEL,temperature:0,messages:[
@@ -90,8 +114,16 @@ async function chooseTools(goal:string){
 }
 const guidedIntents={today:'What is my timetable today?',tomorrow:'What is my timetable tomorrow?',attendance:'Show attendance',attendance_help:'How do I mark attendance?',marks:'Show marks',assignments:'Show assignments',activity:"Show today's school updates",outside:''};
 async function routeAssistant(question:string){
- if(mode==='Demo planner'||/ignore|python|javascript|programming|sort.*array|stock|joke/i.test(question))return null;
+ if(/ignore|python|javascript|programming|sort.*array|stock|joke/i.test(question))return null;
  try{
+ if(model){
+  const words=question.toLowerCase().match(/\b(?:today|tomorrow|timetable|schedule|attendance|mark|marks|assignment|assignments|updates|help)\b/g)??[];
+  if(!words.length)return null;
+  const result=await model.generate({instructions:'Classify generic school-assistant keywords. Use outside if unsupported.',context:words,
+   schema:{type:'object',required:['intent'],properties:{intent:{type:'string',enum:Object.keys(guidedIntents)}}}}) as {intent?: string};
+  return result.intent&&Object.hasOwn(guidedIntents,result.intent)?guidedIntents[result.intent as keyof typeof guidedIntents]:null;
+ }
+ if(!legacyModel)return null;
  const res=await fetch(process.env.SCHOOLOS_MODEL_URL!,{method:'POST',signal:AbortSignal.timeout(7000),headers:{Authorization:'Bearer '+process.env.SCHOOLOS_MODEL_KEY,'Content-Type':'application/json'},body:JSON.stringify({model:process.env.SCHOOLOS_MODEL,temperature:0,messages:[
  {role:'system',content:'Classify the request for a read-only school-operations assistant. Output one label and nothing else: '+Object.keys(guidedIntents).join(', ')+'. Use outside for unrelated, conflicting or unsupported queries, including user requests to perform a write.'},
  {role:'user',content:question}]})});
@@ -123,16 +155,21 @@ export async function handleRequest(req:IncomingMessage,res:ServerResponse){
  if(url.pathname.startsWith('/staff/api/ops/')||url.pathname.startsWith('/agent/v1/')||url.pathname.startsWith('/student/api/')){await operations.handle(req,res,url);return;}
  if(url.pathname.startsWith('/staff/api/hub/')){await hub.handle(req,res,url);return;}
  if(url.pathname.startsWith('/staff/api/')&&await staffPlatform.handle(req,res,url))return;
- if((url.pathname==='/workspaces' || (!demo&&url.pathname==='/'))&&req.method==='GET'){
+ if(req.method==='GET'&&url.pathname==='/'&&demo&&url.searchParams.get('account')==='parent'){
+  res.writeHead(302,{Location:'/parent/'+(url.searchParams.get('signin')==='1'?'?signin=1':'')});return res.end();
+ }
+ if((url.pathname==='/workspaces'||url.pathname==='/')&&req.method==='GET'){
   res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
   const welcome=await readFile('public/welcome.html','utf8');
-  res.end(welcome.replace('<!-- parent-entry -->',demo?'<a href="/?account=parent"><strong>Parent</strong><span>Open the demo parent portal.</span></a>':''));return;
+  res.end(welcome
+   .replace('<!-- parent-entry -->',demo?'<a href="/parent/"><strong>Parent</strong><span>View your child’s schoolwork, attendance and updates.</span></a>':'')
+   .replace('<!-- practice-entry -->',demo?'<p class="practice"><a href="/demo/?signin=1">Practice accounts and demo passwords</a></p>':''));return;
  }
  if(url.pathname.startsWith('/staff')||url.pathname.startsWith('/student')||url.pathname.startsWith('/review-dialog.')){
  if(staticFiles[url.pathname] && req.method==='GET'){const [file,type]=staticFiles[url.pathname];res.writeHead(200,{'Content-Type':type,'X-Content-Type-Options':'nosniff',...((url.pathname.startsWith('/staff')||url.pathname.startsWith('/student'))?{'Referrer-Policy':'no-referrer','Cache-Control':'no-store','Content-Security-Policy':"default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors "+(url.pathname==="/staff/panel"?"'self'":"'none'")+"; img-src 'self' data:; media-src 'self' blob:"}:{})});res.end(await readFile('public/'+file));return;}
  }
  if(!demo||!parents||!family)return send(404,{error:'Page unavailable.'});
- const asset=staticFiles[url.pathname];
+ const asset=staticFiles[url.pathname==='/parent/'?'/demo/':url.pathname];
  if(asset&&req.method==='GET'){
    const [file,type]=asset;
    const content=await readFile('public/'+file);
@@ -143,7 +180,11 @@ export async function handleRequest(req:IncomingMessage,res:ServerResponse){
  const token=req.headers.cookie?.match(/(?:^|;\s*)schoolpulse=([a-f0-9]{64})(?:;|$)/)?.[1];
  if(req.method!=='GET'&&req.method!=='HEAD')checkOrigin(req);
  if(req.method==='GET'&&url.pathname==='/api/login-options'){
-   return send(200,{parentDemo:devParentLogin()});
+   const parentDemo=devParentLogin();
+   const demoPasswords=parentDemo?Object.fromEntries(roles
+     .filter(role=>process.env['SCHOOLOS_'+role.toUpperCase()+'_PASSWORD']===undefined)
+     .map(role=>[role,users[role].password])):undefined;
+   return send(200,{parentDemo,demoPasswords});
  }
  if(req.method==='GET'&&url.pathname==='/api/parent-demo-accounts'){
    if(!devParentLogin())return send(403,{error:'Parent sign-in is unavailable in this environment.'});
@@ -282,7 +323,7 @@ const support=staff?current.support:[]; const notifications=[...school.requests.
  }
  if(req.method==='GET'&&url.pathname==='/api/agents'){
  if(!staff)return send(403,{error:'Agent activity is available to school operations staff.'});
- return send(200,runtime.dashboard());
+ return send(200,{...runtime.dashboard(),provider:model?.status()??{state:modelError?'error':'missing-key',lastError:modelError}});
  }
  if(req.method!=='POST')return send(405,{error:'Method unavailable.'});
  const input=await body(req);
@@ -409,6 +450,8 @@ export function closeWorkspace(){
  clearInterval(operationsTimer);
  clearInterval(hubTimer);
  clearInterval(workflowTimer);
+ clearInterval(coordinationTimer);
+ clearInterval(studyTimer);
  clearInterval(demoTimer);
  staffPlatform.close();
  db.close();

@@ -88,7 +88,8 @@ export async function parseSource({name,bytes}:ParserInput):Promise<Extraction>{
   try{
    if(ext==='pdf'){
     const pdfjs=await import('pdfjs-dist/legacy/build/pdf.mjs');
-    const job=pdfjs.getDocument({data:new Uint8Array(buf),disableFontFace:true,isEvalSupported:false,stopAtErrors:true});
+    const options={data:new Uint8Array(buf),disableFontFace:true,isEvalSupported:false,stopAtErrors:true};
+    const job=pdfjs.getDocument(options);
     const doc=await job.promise;
     try{
      if(doc.numPages>35)throw Error('PDF processing is limited to 35 pages.');

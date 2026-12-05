@@ -5,6 +5,8 @@ import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createInstitutional } from './institutional.ts';
 import { createCoordination } from './coordination.ts';
+import { createCoordinationAgent } from './coordination-agent.ts';
+import { GeminiReasoner } from './agents-model.ts';
 
 function setupFullDb() {
   const db = new DatabaseSync(':memory:');
@@ -123,6 +125,31 @@ test('Scenarios A-H: Impact analysis, CSP optimization, simulation, deadline che
     const com = await comRes.json();
     assert.equal(com.congestionLevel, 'high');
     assert.equal(com.recommendedAlternatives.length, 3);
+    db.prepare('INSERT INTO ops_events(id,school,actor,type,entity,workflow,payload,created) VALUES(?,?,?,?,?,?,?,?)')
+      .run('deadline-test','s1','m2','ASSIGNMENT_PUBLISHED','A1','A1','{}',nowIso);
+    db.prepare("INSERT INTO ops_assignments(id,school,teacher,class,section,subject,title,instructions,due,maximum,status,updated) VALUES('A3','s1','T3','8','A','Science','Homework','Do it','2026-12-08T10:00:00Z',20,'published',?)").run(nowIso);
+    const localCoord=createCoordination(db,staffPlatform);
+    localCoord.stepReviews();
+    localCoord.stepReviews();
+    const deadlineReview=db.prepare("SELECT status FROM coord_local_reviews WHERE event='deadline-test'").get();
+    assert.equal(deadlineReview?.status,'awaiting-review');
+    const recipients=db.prepare("SELECT member FROM ops_inbox WHERE school='s1' AND entity='deadline-test'").all();
+    assert.deepEqual(recipients.map(row=>row.member),['m2']);
+    const useLive=process.env.CLASSWEAVE_LIVE_COORDINATION_TEST==='1';
+    const model=useLive?new GeminiReasoner(process.env.GEMINI_API_KEY??'',process.env.GEMINI_MODEL):{
+      name:'Gemini test adapter',
+      async generate(){return {action:'review-alternate-date'};}
+    };
+    const adviser=createCoordinationAgent(db,model);
+    await adviser.step();
+    await adviser.step();
+    const recommendation=db.prepare('SELECT status,model,recommendation,attempts FROM coord_agent_reviews WHERE event=?').get('deadline-test');
+    assert.equal(recommendation?.status,'completed');
+    assert.equal(recommendation?.model,model.name);
+    assert.ok(['keep-date','review-alternate-date'].includes(String(recommendation?.recommendation)));
+    assert.equal(recommendation?.attempts,1);
+    assert.equal(db.prepare("SELECT due FROM ops_assignments WHERE id='A1'").get()?.due,'2026-12-08');
+
 
     // Scenario D: Responsibility offer + atomic exclusive acceptance + individual assessed work guard
     const blockAssessed = await fetch(`${base}/staff/api/coord/responsibilities`, {
@@ -184,6 +211,12 @@ test('Scenarios A-H: Impact analysis, CSP optimization, simulation, deadline che
     })).json();
     assert.equal(failVerify.toState, 'replanning');
     assert.equal(failVerify.recoveryEventEmitted, true);
+    localCoord.stepReviews();
+    localCoord.stepReviews();
+    const recovery=db.prepare("SELECT event,status FROM coord_local_reviews WHERE type='LESSON_RECOVERY_REQUIRED'").get();
+    assert.equal(recovery?.status,'awaiting-review');
+    const recoveryRecipients=db.prepare('SELECT member FROM ops_inbox WHERE entity=?').all(recovery?.event??null);
+    assert.deepEqual(recoveryRecipients.map(row=>row.member),['m1']);
 
     // Scenario H: Communication-to-verified-action pipeline
     db.exec('PRAGMA foreign_keys=OFF');

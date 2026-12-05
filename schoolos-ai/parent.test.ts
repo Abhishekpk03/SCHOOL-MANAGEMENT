@@ -113,6 +113,7 @@ test('the standalone localhost server enables the Parent form with no NODE_ENV',
   };
   delete env.NODE_ENV;
   delete env.SCHOOLOS_ORIGIN;
+  for(const role of ['COORDINATOR','PRINCIPAL','TEACHER']) delete env['SCHOOLOS_'+role+'_PASSWORD'];
   const args = ['--import', 'data:text/javascript,' + encodeURIComponent(observeStartup), 'server.ts'];
   const launch = async (env: NodeJS.ProcessEnv) => {
     const child = spawn(process.execPath, args, { env, stdio: 'inherit', timeout: 5000 });
@@ -120,7 +121,12 @@ test('the standalone localhost server enables the Parent form with no NODE_ENV',
     assert.equal(code, 0);
     return JSON.parse(readFileSync(resultPath, 'utf8'));
   };
-  assert.deepEqual(await launch(env), { parentDemo: true });
+  assert.deepEqual(await launch(env), { parentDemo: true, demoPasswords:{
+    coordinator:users.coordinator.password,principal:users.principal.password,teacher:users.teacher.password
+  } });
+  const overridden=await launch({...env,SCHOOLOS_TEACHER_PASSWORD:'test-custom-password'});
+  assert.equal(Object.hasOwn(overridden.demoPasswords,'teacher'),false);
+  assert.doesNotMatch(JSON.stringify(overridden),/test-custom-password/);
   assert.deepEqual(await launch({ ...env, NODE_ENV: 'production' }), { parentDemo: false });
 });
 

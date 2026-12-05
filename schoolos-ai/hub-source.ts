@@ -28,7 +28,8 @@ export async function retrieve(value:string,options:{allowed:string[];etag?:stri
   if(options.etag)headers['If-None-Match']=options.etag;
   if(options.lastModified)headers['If-Modified-Since']=options.lastModified;
   if(options.authorization)headers.Authorization=options.authorization;
-  const req=request(url,{headers,family:4,autoSelectFamily:false,lookup:(_host,_opts,done)=>done(null,address,4),signal:AbortSignal.timeout(15000)},res=>{
+  const connectionOptions={autoSelectFamily:false};
+  const req=request(url,{...connectionOptions,headers,family:4,lookup:(_host,_opts,done)=>done(null,address,4),signal:AbortSignal.timeout(15000)},res=>{
    const status=res.statusCode??0;
    if(status!==200&&status!==304){res.resume();reject(Error('Source HTTP '+status+(status>=300&&status<400?' (redirects are disabled)':'')));return;}
    if(Number(res.headers['content-length'])>max){res.destroy(Error('Remote source exceeds 8 MB.'));return;}

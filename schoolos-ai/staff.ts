@@ -473,7 +473,7 @@ export function createStaffPlatform(db:DatabaseSync,options:{setupKey?:string;pu
     }else throw new StaffError(400,'Unknown message action.');
     return {ok:true};
    });
-   if(!path.endsWith('/read')||result.changed){
+   if(!path.endsWith('/read')||('changed' in result&&result.changed)){
     const shared=['/staff/api/group-member','/staff/api/member','/staff/api/group','/staff/api/direct'].includes(path);
     if(!path.endsWith('/invite')&&!path.endsWith('/join-code'))notify(actor.school,shared?undefined:convo?.id,path.endsWith('/message')&&'id' in result?String(result.id):undefined);
    }

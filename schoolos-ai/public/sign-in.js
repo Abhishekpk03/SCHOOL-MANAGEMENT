@@ -1,17 +1,19 @@
 const loginAccountKey = 'schoolpulse:login-account';
+const staffRoles = { coordinator: 'Coordinator', principal: 'Principal', teacher: 'Teacher' };
 
-export function renderSignIn(root, { api, icon, parentDemo, onSignIn }) {
+export function renderSignIn(root, { api, icon, parentDemo, parentEntry = false, demoPasswords = {}, onSignIn }) {
   root.innerHTML = `
-    <section class="login">
+    <section class="login${parentEntry ? ' family-entry' : ''}">
       <div class="login-art">
         <div class="brand-icon">${icon('school', 25)}</div>
-        <h1>SchoolPulse AI</h1>
-        <p>Arbor Valley School · Bengaluru</p>
+        <h1>${parentEntry ? 'ClassWeave' : 'SchoolPulse AI'}</h1>
+        <p>${parentEntry ? 'Parent workspace' : 'Arbor Valley School · Bengaluru'}</p>
       </div>
       <div class="login-form">
-        <h2>Sign in to your workspace</h2>
+        ${parentDemo && !parentEntry ? '<div class="eyebrow">DEMO DATA · SYNTHETIC RECORDS</div>' : ''}
+        <h2>${parentEntry ? 'Parent sign-in' : 'Sign in to your workspace'}</h2>
         <form id="login">
-          <label>Account type
+          <label ${parentEntry ? 'hidden' : ''}>Account type
             <select name="account" id="login-account">
               <option value="coordinator">Coordinator</option>
               <option value="principal">Principal</option>
@@ -21,6 +23,7 @@ export function renderSignIn(root, { api, icon, parentDemo, onSignIn }) {
           </label>
           <div id="password-field">
             <label>Password <input name="password" id="login-password" type="password" autocomplete="current-password" required></label>
+            <button type="button" id="show-demo-password" class="btn quiet" aria-controls="login-password" aria-pressed="false">Show password</button>
           </div>
           <div id="parent-fields" hidden>
             <section class="parent-login-card" aria-labelledby="parent-sign-in-title">
@@ -50,6 +53,14 @@ export function renderSignIn(root, { api, icon, parentDemo, onSignIn }) {
           <p class="login-feedback" id="login-error" role="alert" hidden></p>
           <button class="btn primary" type="submit">Sign in</button>
         </form>
+        ${parentDemo && !parentEntry && Object.keys(demoPasswords).length ? '<details id="demo-passwords" open><summary>Demo passwords</summary><ul id="demo-password-list"></ul></details>' : ''}
+        <nav class="login-workspaces" aria-label="School workspaces">
+          <a href="/staff/?role=teacher">Teacher</a>
+          <a href="/staff/?role=principal">Principal or HOD</a>
+          <a href="/student/">Student</a>
+          ${parentDemo && !parentEntry ? '<a href="/parent/">Parent</a>' : ''}
+          <a href="/">All workspaces</a>
+        </nav>
       </div>
     </section>`;
 
@@ -67,6 +78,35 @@ export function renderSignIn(root, { api, icon, parentDemo, onSignIn }) {
   const submit = form.querySelector('button[type="submit"]');
   const status = root.querySelector('#login-status');
   const error = root.querySelector('#login-error');
+  const demoList = root.querySelector('#demo-password-list');
+  const demoPanel = root.querySelector('#demo-passwords');
+  const showPassword = root.querySelector('#show-demo-password');
+  for (const [role, label] of Object.entries(staffRoles)) {
+    if (!demoList || typeof demoPasswords[role] !== 'string') continue;
+    const doc = root.ownerDocument;
+    const row = doc.createElement('li');
+    const credential = doc.createElement('code');
+    credential.textContent = demoPasswords[role];
+    const use = doc.createElement('button');
+    use.type = 'button';
+    use.className = 'btn quiet';
+    use.textContent = 'Use ' + label.toLowerCase() + ' password';
+    use.addEventListener('click', () => {
+      if (busy) return;
+      account.value = role;
+      account.dispatchEvent(new Event('change'));
+      password.value = demoPasswords[role];
+      password.focus();
+    });
+    row.append(doc.createTextNode(label + ' '), credential, use);
+    demoList.append(row);
+  }
+  showPassword?.addEventListener('click', () => {
+    const visible = password.type === 'password';
+    password.type = visible ? 'text' : 'password';
+    showPassword.textContent = visible ? 'Hide password' : 'Show password';
+    showPassword.setAttribute('aria-pressed', String(visible));
+  });
   let accounts = [];
   let demoCode = '';
   let busy = false;
@@ -86,6 +126,7 @@ export function renderSignIn(root, { api, icon, parentDemo, onSignIn }) {
     const parent = selected();
     const enterCode = Boolean(isParent && parent && demoCode);
     passwordField.hidden = isParent;
+    if (demoPanel) demoPanel.hidden = isParent;
     password.disabled = isParent || busy;
     password.required = !isParent;
     parentFields.hidden = !isParent;
@@ -239,10 +280,13 @@ export function renderSignIn(root, { api, icon, parentDemo, onSignIn }) {
     event.preventDefault();
     void submitSignIn();
   });
-  try {
+  if(parentEntry)account.value='parent';
+  else try {
     const browser = root.ownerDocument.defaultView;
-    const requested = new URLSearchParams(browser?.location?.search).get('account');
-    if (requested === 'parent' || browser?.sessionStorage.getItem(loginAccountKey) === 'parent') account.value = 'parent';
+    const query = new URLSearchParams(browser?.location?.search);
+    const requested = query.get('account');
+    if (requested === 'parent' || Object.hasOwn(staffRoles, requested)) account.value = requested;
+    else if (!query.has('signin') && browser?.sessionStorage.getItem(loginAccountKey) === 'parent') account.value = 'parent';
   } catch {
     // Leave the default account selected when browser storage is blocked.
   }

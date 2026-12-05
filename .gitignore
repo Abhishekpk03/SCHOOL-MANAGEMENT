@@ -7,6 +7,9 @@ node_modules/
 .env.*
 !.env.example
 
+# Local database and backups
+/schoolos-ai/data/
+
 # Build output
 dist/
 build/

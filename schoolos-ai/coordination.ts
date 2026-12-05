@@ -259,7 +259,7 @@ export function createCoordination(
   const buildSolverContext = (school: string, date: string, periodIds?: string[], excludedByPeriod: Record<string, string[]> = {}, preservedAssignments: Record<string, string> = {}) => {
     const dayName = weekdays[new Date(date + 'T12:00:00Z').getUTCDay()];
     const allSlots = db.prepare('SELECT identifier, teacher, class, section, subject, day, start, end, room FROM hub_timetable WHERE school=? AND archived=0 AND day=?').all(school, dayName) as Array<Record<string, string>>;
-    const teacherRows = db.prepare('SELECT identifier, member, name, department, subject, qualification FROM hub_teachers WHERE school=? AND archived=0').all(school) as SolverTeacher[];
+    const teacherRows = db.prepare('SELECT identifier, member, name, department, subject, qualification FROM hub_teachers WHERE school=? AND archived=0').all(school) as unknown as SolverTeacher[];
     const teacherDeptMap = new Map(teacherRows.map(t => [t.identifier, t.department || '']));
 
     const approvedLeaves = db.prepare("SELECT teacher FROM ops_leave WHERE school=? AND status='approved' AND start<=? AND end>=?").all(school, date, date) as Array<{ teacher: string }>;
@@ -346,7 +346,7 @@ export function createCoordination(
       "SELECT id, kind, title, date, start_time, end_time FROM inst_events_calendar WHERE school=? AND status='scheduled'"
     ).all(school) as Array<Record<string, string>>;
 
-    const sameDayAssignments = assignments.filter(a => a.due === proposedDate && a.id !== excludeAssignmentId);
+    const sameDayAssignments = assignments.filter(a => a.due.slice(0,10) === proposedDate && a.id !== excludeAssignmentId);
     const sameDayExams = exams.filter(e => e.date === proposedDate);
     const sameDayEvents = events.filter(e => e.date === proposedDate);
 
@@ -367,7 +367,7 @@ export function createCoordination(
     const alternatives: Array<{ date: string; existingCount: number }> = [];
     for (let offset = 1; offset <= 7; offset++) {
       const d = new Date(propMs + offset * 86400000).toISOString().slice(0, 10);
-      const cnt = assignments.filter(a => a.due === d && a.id !== excludeAssignmentId).length
+      const cnt = assignments.filter(a => a.due.slice(0,10) === d && a.id !== excludeAssignmentId).length
         + exams.filter(e => e.date === d).length * 3;
       alternatives.push({ date: d, existingCount: cnt });
     }
@@ -448,7 +448,10 @@ export function createCoordination(
 
       if (isAgent) {
         if (!checkAgentAuth(req)) { send(res, 401, { error: 'Valid agent bearer token required.' }); return true; }
-        school = url.searchParams.get('school') || options.school || '';
+        school = options.school || '';
+        if (url.searchParams.has('school') && url.searchParams.get('school') !== school) {
+          send(res, 403, { error: 'Agent credential is scoped to another school.' }); return true;
+        }
         if (!school) { send(res, 400, { error: 'School parameter required.' }); return true; }
       } else {
         const session = staffPlatform.session(req);
@@ -566,6 +569,8 @@ export function createCoordination(
           const resp = db.prepare('SELECT * FROM coord_responsibilities WHERE id=? AND school=?').get(respId, school) as Record<string, unknown> | undefined;
           if (!resp) { send(res, 404, { error: 'Responsibility not found.' }); return true; }
           if (!resp.transferable) { send(res, 403, { error: 'This responsibility is non-transferable.' }); return true; }
+          const candidate = db.prepare("SELECT id FROM staff_members WHERE school=? AND id=? AND status='active'").get(school, candidateMember);
+          if (!candidate) { send(res, 404, { error: 'Eligible school member not found.' }); return true; }
           const oid = id();
           const expiresAt = new Date(Date.now() + 48 * 3600 * 1000).toISOString();
           db.prepare("INSERT INTO coord_responsibility_offers(id,school,responsibility_id,candidate_member,candidate_teacher,portion_note,status,expires_at,created) VALUES(?,?,?,?,?,?,'offered',?,?)")
@@ -787,5 +792,110 @@ export function createCoordination(
     }
   };
 
-  return { handle, analyzeImpact, buildSolverContext, checkStudentCommitments, recoverIncompleteWorkflows };
+  function stepReviews() {
+    const events = db.prepare(`
+      SELECT e.id,e.school,e.type,e.entity,e.payload FROM ops_events e
+      LEFT JOIN coord_local_reviews r ON r.event=e.id
+      WHERE r.event IS NULL AND e.school<>?
+      AND e.type IN ('ASSIGNMENT_PUBLISHED','DEPARTMENT_RESPONSIBILITY_DELEGATED','DELEGATION_COMPLETED','DEPARTMENT_ISSUE_ESCALATED','LESSON_RECOVERY_REQUIRED','REPLANNING_REQUIRED',
+       'ATTENDANCE_RECORDED','ATTENDANCE_CORRECTED','ASSIGNMENT_GRADED','TIMETABLE_UPDATED')
+      ORDER BY e.seq LIMIT 12`).all(options.token ? options.school ?? '' : '') as {id:string;school:string;type:string;entity:string;payload:string}[];
+    for (const event of events) {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const claim = db.prepare("INSERT OR IGNORE INTO coord_local_reviews VALUES (?,?,?,'running','{}',?)").run(event.id,event.school,event.type,now());
+        if (!claim.changes) { db.exec('COMMIT'); continue; }
+        let outcome: Record<string,unknown> = {};
+        let status = 'superseded';
+        let recipient: string | undefined;
+        let message = '';
+        if (event.type === 'ASSIGNMENT_PUBLISHED') {
+          const assignment = db.prepare(`
+            SELECT a.id,a.class,a.section,a.due,t.member
+            FROM ops_assignments a JOIN hub_teachers t ON t.school=a.school AND t.identifier=a.teacher AND t.archived=0
+            WHERE a.school=? AND a.id=? AND a.status='published'`).get(event.school,event.entity) as
+            {id:string;class:string;section:string;due:string;member:string|null}|undefined;
+          if (assignment) {
+            const result = checkStudentCommitments(event.school,assignment.class,assignment.section,assignment.due.slice(0,10),assignment.id);
+            outcome = {date:result.proposedDate,congestion:result.congestionLevel,alternatives:result.recommendedAlternatives};
+            const needsReview = ['high','blocked_hard_conflict'].includes(result.congestionLevel);
+            status = needsReview?'awaiting-review':'checked';
+            if (needsReview&&assignment.member) {
+              recipient=assignment.member;
+              message='Assignment deadline overlaps other academic commitments. Review alternatives with your department before making changes.';
+            }
+          }
+        } else if (event.type === 'ATTENDANCE_RECORDED' || event.type === 'ATTENDANCE_CORRECTED') {
+          const {student,date,status:recordedStatus}=JSON.parse(event.payload);
+          if(typeof student==='string'&&typeof date==='string'){
+            const row=db.prepare('SELECT status FROM ops_register WHERE school=? AND student=? AND date=? AND period=?')
+              .get(event.school,student,date,event.entity);
+            if(row&&row.status===recordedStatus){
+              outcome={recordedStatus:row.status,corrected:event.type==='ATTENDANCE_CORRECTED'};
+              status='checked';
+            }
+          }
+        } else if (event.type === 'ASSIGNMENT_GRADED') {
+          const {student}=JSON.parse(event.payload);
+          if(typeof student==='string'){
+            const row=db.prepare(`SELECT s.score,a.maximum FROM ops_submissions s JOIN ops_assignments a ON a.id=s.assignment
+              WHERE a.school=? AND a.id=? AND a.status='published' AND s.student=? AND s.score IS NOT NULL`).get(event.school,event.entity,student);
+            if(row&&Number(row.maximum)>0){
+              outcome={scoreBand:Math.floor(Number(row.score)*4/Number(row.maximum))};
+              status='checked';
+            }
+          }
+        } else if (event.type === 'TIMETABLE_UPDATED') {
+          const override=db.prepare('SELECT updated FROM ops_overrides WHERE school=? AND proposal=?').get(event.school,event.entity);
+          if(override){
+            const slot=JSON.parse(String(override.updated));
+            outcome={verifiedOverride:true,cancelled:slot.cancelled===true};
+            status='checked';
+          }
+        } else if (event.type === 'LESSON_RECOVERY_REQUIRED') {
+          const workflow = db.prepare("SELECT id FROM coord_workflows WHERE school=? AND id=? AND state='replanning'").get(event.school,event.entity);
+          if (workflow) {
+            status='awaiting-review';
+            const principals = db.prepare("SELECT id FROM staff_members WHERE school=? AND role='principal' AND status='active'").all(event.school);
+            for (const principal of principals) notifyMember(event.school,String(principal.id),'lesson-recovery-review',event.id,'A verified delivery failure needs a recovery plan. Open school coordination to review it.');
+          }
+        } else if(event.type==='REPLANNING_REQUIRED') {
+          const responsibility = db.prepare('SELECT owner_member,status FROM coord_responsibilities WHERE school=? AND id=?').get(event.school,event.entity);
+          if(responsibility&&responsibility.status!=='accepted'){
+            status='awaiting-review';
+            if(typeof responsibility.owner_member==='string')recipient=responsibility.owner_member;
+            message='A responsibility offer was declined. Review the remaining offers before assigning the work.';
+          }
+        } else {
+          const delegation = db.prepare('SELECT id,status,deadline,assignee_member,delegator_member FROM inst_delegations WHERE school=? AND id=?').get(event.school,event.entity) as
+            {status:string;deadline:string|null;assignee_member:string;delegator_member:string}|undefined;
+          if (delegation) {
+            const competing = delegation.deadline ? Number(db.prepare(`
+              SELECT COUNT(*) count FROM inst_delegations WHERE school=? AND assignee_member=? AND id<>?
+              AND substr(deadline,1,10)=substr(?,1,10) AND status NOT IN ('completed','closed')`)
+              .get(event.school,delegation.assignee_member,event.entity,delegation.deadline)?.count ?? 0) : 0;
+            outcome = {delegationStatus:delegation.status,otherDelegationsDueSameDay:competing};
+            const overloaded=event.type==='DEPARTMENT_RESPONSIBILITY_DELEGATED'&&competing>0&&!['completed','closed'].includes(delegation.status);
+            status=overloaded?'awaiting-review':'checked';
+            if (overloaded) {
+              recipient=delegation.delegator_member;
+              message='The assignee has another open delegation due the same day. Review workload before changing the delegation.';
+            }
+          }
+        }
+        if (recipient&&db.prepare("SELECT 1 FROM staff_members WHERE school=? AND id=? AND status='active'").get(event.school,recipient)) {
+          notifyMember(event.school,recipient,'coordination-review',event.id,message);
+        }
+        db.prepare('UPDATE coord_local_reviews SET status=?,outcome=?,updated=? WHERE event=?')
+          .run(status,JSON.stringify(outcome),now(),event.id);
+        db.exec('COMMIT');
+      } catch {
+        db.exec('ROLLBACK');
+        db.prepare("INSERT OR IGNORE INTO coord_local_reviews VALUES (?,?,?,'failed',?,?)")
+          .run(event.id,event.school,event.type,JSON.stringify({error:'The source records could not be validated.'}),now());
+      }
+    }
+  }
+
+  return { handle, analyzeImpact, buildSolverContext, checkStudentCommitments, recoverIncompleteWorkflows, stepReviews };
 }

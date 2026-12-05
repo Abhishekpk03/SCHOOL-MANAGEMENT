@@ -278,6 +278,7 @@ export async function mountInstitutionalWorkspace(root, { onSwitchToTeacher, onO
           </div>
           <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
             ${onOpenHome ? '<button class="cw-btn secondary" data-cw-home>School home</button>' : ''}
+            ${mode === 'principal' && onOpenOperations ? '<button class="cw-btn secondary" data-cw-ops="workflows">Workflow activity</button>' : ''}
             ${ctx.hodDepartments?.length && onSwitchToTeacher ? '<button class="cw-btn secondary" data-cw-switch-teacher>Switch to Teacher Workspace</button>' : ''}
             ${ctx.baseRole === 'principal' && ctx.hodDepartments?.length ? `<button class="cw-btn secondary" data-cw-toggle-mode>${mode === 'principal' ? 'HOD View' : 'Principal View'}</button>` : ''}
           </div>

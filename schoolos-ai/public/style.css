@@ -57,3 +57,14 @@ main{padding:28px 30px 40px;max-width:1480px;margin:auto}.intro{display:flex;ali
 }
 .login-feedback { font-size: 14px; line-height: 1.5; color: #38655b }
 #login-error { color: #992f44 }
+
+.login-form .eyebrow { margin-bottom: 6px; }
+.login-form #show-demo-password { margin-top: 6px; }
+.login-form #demo-passwords { padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: #f4f7fa; }
+.login-form #demo-passwords summary { cursor: pointer; color: #19364f; font-weight: 650; }
+.login-form #demo-password-list { margin-top: 8px; padding: 0; list-style: none; }
+.login-form #demo-password-list li { display: flex; gap: 4px 8px; flex-wrap: wrap; align-items: center; margin: 6px 0; }
+.login-form #demo-password-list .btn { padding: 4px 6px; color: #214c73; font-size: .75rem; }
+.login-workspaces { display: flex; flex-wrap: wrap; gap: 6px 14px; border-top: 1px solid var(--line); margin-top: 18px; padding-top: 12px; font-size: .85rem; }
+.login-workspaces a { color: #234a68; text-underline-offset: 3px; }
+.login-form [hidden] { display: none; }

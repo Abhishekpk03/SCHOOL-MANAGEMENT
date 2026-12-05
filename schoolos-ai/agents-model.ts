@@ -14,8 +14,8 @@ type GenerateContentResponse = {
   candidates?: { finishReason?: string; content?: { parts?: { text?: string; thought?: boolean }[] } }[];
 };
 
-const defaultModel = 'gemini-3.5-flash-lite';
-const attemptTimeout = 6000;
+export const defaultModel = 'gemini-3.5-flash-lite';
+const attemptTimeout = 15000;
 
 export class GeminiError extends Error {
   readonly retryable: boolean;
@@ -44,7 +44,14 @@ function requestFailure(error: unknown, timedOut: boolean) {
 export class GeminiReasoner implements Reasoner {
   readonly name: string;
   private readonly key: string;
-  private readonly model: string;
+  readonly model: string;
+  private lastSuccess?: string;
+  private lastFailure?: string;
+
+  status() {
+    return { model: this.model, state: this.lastFailure ? 'error' : this.lastSuccess ? 'ready' : 'unverified',
+      lastSuccess: this.lastSuccess, lastError: this.lastFailure };
+  }
   private readonly request: typeof fetch;
 
   constructor(key: string, model = defaultModel, request: typeof fetch = fetch) {
@@ -71,7 +78,7 @@ export class GeminiReasoner implements Reasoner {
       try {
         const response = await this.request(url, {
           method: 'POST', headers: { 'x-goog-api-key': this.key, 'content-type': 'application/json' },
-          signal, body
+          signal, body, redirect: 'error'
         });
         if (!response.ok) {
           void response.body?.cancel().catch(() => {});
@@ -89,11 +96,17 @@ export class GeminiReasoner implements Reasoner {
         if (!answer || (candidate?.finishReason && candidate.finishReason !== 'STOP')) {
           throw new GeminiError('Gemini returned no complete structured answer.');
         }
-        return JSON.parse(answer);
+        const parsed: unknown = JSON.parse(answer);
+        this.lastSuccess = new Date().toISOString();
+        this.lastFailure = undefined;
+        return parsed;
       } catch (error) {
         input.signal?.throwIfAborted();
         const failure = requestFailure(error, deadline.aborted);
-        if (attempt === 2 || !failure.retryable) throw failure;
+        if (attempt === 2 || !failure.retryable) {
+          this.lastFailure = failure.message;
+          throw failure;
+        }
         await delay(250, undefined, { signal: input.signal });
       }
     }

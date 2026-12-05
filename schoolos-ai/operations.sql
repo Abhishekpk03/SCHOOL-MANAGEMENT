@@ -204,3 +204,11 @@ CREATE TABLE IF NOT EXISTS ops_agent_executions(
  id TEXT PRIMARY KEY,school TEXT NOT NULL,student TEXT,proposal_id TEXT,operation TEXT NOT NULL,
  payload TEXT NOT NULL,status TEXT NOT NULL,outcome TEXT NOT NULL,created TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS ops_agent_executions_scope ON ops_agent_executions(school,created DESC);
+
+CREATE TABLE IF NOT EXISTS ops_local_study_runs(
+ plan TEXT PRIMARY KEY REFERENCES ops_student_plans(id), attempts INTEGER NOT NULL,
+ next_at TEXT, status TEXT NOT NULL, error TEXT, updated TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ops_student_command_retries(
+ command TEXT PRIMARY KEY REFERENCES ops_student_commands(id), attempts INTEGER NOT NULL,
+ next_at TEXT NOT NULL, error TEXT NOT NULL);

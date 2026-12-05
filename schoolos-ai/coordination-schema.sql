@@ -158,3 +158,14 @@ CREATE TABLE IF NOT EXISTS coord_student_interventions (
   created TEXT NOT NULL,
   updated TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS coord_local_reviews(
+  event TEXT PRIMARY KEY REFERENCES ops_events(id),school TEXT NOT NULL,
+  type TEXT NOT NULL,status TEXT NOT NULL,outcome TEXT NOT NULL,updated TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS coord_agent_reviews(
+  event TEXT PRIMARY KEY REFERENCES coord_local_reviews(event),
+  status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+  due INTEGER NOT NULL DEFAULT 0, lease INTEGER, model TEXT,
+  recommendation TEXT, error TEXT, updated TEXT NOT NULL
+);
