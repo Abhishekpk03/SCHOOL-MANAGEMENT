@@ -19,11 +19,12 @@ delete process.env.SCHOOLOS_ORIGIN;
 for (const role of ['TEACHER', 'COORDINATOR', 'PRINCIPAL']) delete process.env[`SCHOOLOS_${role}_PASSWORD`];
 let now = Date.now();
 const timer = mock.method(Date, 'now', () => now);
-const { handleRequest } = await import('./server.ts');
+const { closeWorkspace, handleRequest } = await import('./server.ts');
 after(() => {
   timer.mock.restore();
   for (const key of Object.keys(process.env)) if (!originalEnv.has(key)) delete process.env[key];
   for (const [key, value] of originalEnv) process.env[key] = value;
+  closeWorkspace();
   rmSync(home, { recursive: true, force: true });
 });
 

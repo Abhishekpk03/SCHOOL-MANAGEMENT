@@ -489,5 +489,9 @@ export function createStaffPlatform(db:DatabaseSync,options:{setupKey?:string;pu
   const file=get('SELECT a.*,m.deleted FROM staff_attachments a JOIN staff_messages m ON m.id=a.message WHERE a.id=?',key);
   return file&&!file.deleted&&visible(actor,file.conversation)?file:undefined;
  }
- return {handle,close,identity:(req:IncomingMessage)=>auth(cookie(req)) as {id:string;school:string;role:string}|undefined,attachment,origin:originFor};
+ function authenticatedSession(req:IncomingMessage){
+  const actor=auth(cookie(req));
+  return actor?{member:String(actor.id),school:String(actor.school),role:String(actor.role),name:String(actor.name)}:undefined;
+ }
+ return {handle,close,session:authenticatedSession,identity:(req:IncomingMessage)=>auth(cookie(req)) as {id:string;school:string;role:string}|undefined,attachment,origin:originFor};
 }

@@ -28,7 +28,7 @@ test('ClassWeave Principal & HOD institutional workflows, delegation, RBAC, and 
   const db = setupDb();
   let currentSession = { member: 'm1', school: 's1', role: 'principal', name: 'Dr. Rao' };
   const staffPlatform = { session: () => currentSession };
-  const inst = createInstitutional(db, staffPlatform, { token: 'agent-secret-token', school: 's1' });
+  const inst = createInstitutional(db, staffPlatform, { token: 'agent-secret-token', parentToken: 'parent-integration-test', school: 's1' });
 
   const server = createServer(async (req, res) => {
     const url = new URL(req.url!, 'http://127.0.0.1');
@@ -120,7 +120,9 @@ test('ClassWeave Principal & HOD institutional workflows, delegation, RBAC, and 
     assert.equal(agentPropRes.status, 201);
 
     // 8. Parent integration event contract
-    const parentRes = await fetch(`${base}/parent/v1/events?school=s1&studentId=ST01`);
+    const parentUrl = `${base}/parent/v1/events?school=s1&studentId=ST01`;
+    assert.equal((await fetch(parentUrl)).status, 401);
+    const parentRes = await fetch(parentUrl, {headers:{authorization:'Bearer parent-integration-test'}});
     assert.equal(parentRes.status, 200);
   } finally {
     server.close();

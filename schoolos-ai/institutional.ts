@@ -122,7 +122,7 @@ export function createInstitutional(
   staffPlatform: {
     session(req: IncomingMessage): { member: string; school: string; role: string; name: string } | undefined;
   },
-  options: { token?: string; school?: string } = {}
+  options: { token?: string; parentToken?: string; school?: string } = {}
 ) {
   db.exec(schemaSql);
 
@@ -326,10 +326,21 @@ export function createInstitutional(
       // --- Parent Module Integration Contract endpoints ---
       if (path.startsWith('/parent/v1/')) {
         if (req.method === 'GET' && path === '/parent/v1/events') {
-          const school = url.searchParams.get('school') || '';
+          const expected = Buffer.from(options.parentToken ?? '');
+          const supplied = Buffer.from(req.headers.authorization ?? '');
+          const credential = Buffer.concat([Buffer.from('Bearer '), expected]);
+          if (!expected.length || supplied.length !== credential.length || !timingSafeEqual(supplied, credential)) {
+            send(res, 401, { error: 'Valid parent integration bearer token required.' });
+            return true;
+          }
+          const school = options.school;
+          if (!school || (url.searchParams.has('school') && url.searchParams.get('school') !== school)) {
+            send(res, 403, { error: 'This integration is not authorized for the requested school.' });
+            return true;
+          }
           const studentId = url.searchParams.get('studentId') || '';
-          if (!school || !studentId) {
-            send(res, 400, { error: 'school and studentId are required.' });
+          if (!studentId) {
+            send(res, 400, { error: 'studentId is required.' });
             return true;
           }
           const events = db.prepare(

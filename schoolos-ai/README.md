@@ -7,12 +7,13 @@ SchoolPulse AI is the in-place redesign of the SchoolOS AI demo for the Agentic 
 Use Node.js 26 or later. Run these commands from the repository root.
 
 ```bash
+npm ci
 cd schoolos-ai
 npm ci
-npm run dev
+npm start
 ```
 
-You can also run `npm start` in `schoolos-ai`. The standalone localhost server defaults to development when no mode is set. Open [SchoolPulse AI](http://127.0.0.1:4317) and choose the account type. Sign out to switch accounts.
+The default role chooser is [ClassWeave](http://127.0.0.1:4317). To enable SchoolPulse sample accounts and the Parent Portal, set `DEMO_MODE=true` and point `SCHOOLOS_DB` at a fresh test database before starting. Use the Staff and Student links to open the ClassWeave workspaces on the same server. For initial staff setup, set a local `STAFF_SETUP_KEY` before starting. The SchoolPulse parent sample records are separate from ClassWeave data imported through the Data Hub.
 
 | Development account | Mobile or password | Verification code |
 |---|---|---|
@@ -51,9 +52,9 @@ $env:PORT = '4322'
 npm start
 ```
 
-No environment variables are required for `npm run dev`. Optional variables include `PORT` (default `4317`), `SCHOOLOS_DB` (default `data/schoolos.db`), and `SCHOOLOS_ORIGIN` for a single explicit frontend origin. Cookies are Secure in production and when the configured origin is HTTPS. To supply custom staff passwords, set `SCHOOLOS_TEACHER_PASSWORD`, `SCHOOLOS_COORDINATOR_PASSWORD`, and `SCHOOLOS_PRINCIPAL_PASSWORD` in server configuration. The built-in staff passwords are disabled in production.
+No environment variables are required for the default role chooser. Optional variables include `PORT` (default `4317`), `SCHOOLOS_DB` (default `data/schoolos.db`), and `SCHOOLOS_ORIGIN` for a single explicit frontend origin. Cookies are Secure in production and when the configured origin is HTTPS. To supply custom staff passwords, set `SCHOOLOS_TEACHER_PASSWORD`, `SCHOOLOS_COORDINATOR_PASSWORD`, and `SCHOOLOS_PRINCIPAL_PASSWORD` in server configuration. The built-in staff passwords are disabled in production.
 
-Optional server environment variables are `SCHOOLOS_MODEL_URL` (a compatible chat-completions URL), `SCHOOLOS_MODEL_KEY` and `SCHOOLOS_MODEL`. With a provider configured, the assistant can classify a question into an allowed read-only intent. Replies are still constructed from authorized application records. The provider gets the question and intent labels only. Keep keys server-side and use synthetic data. Without a provider, the assistant labels its rules-based responses. Set `DEMO_MODE=false` only after implementing a real repository and identity provider. The demo currently stops on that setting to avoid mixing data.
+Optional server environment variables are `SCHOOLOS_MODEL_URL` (a compatible chat-completions URL), `SCHOOLOS_MODEL_KEY` and `SCHOOLOS_MODEL`. With a provider configured, the assistant can classify a question into an allowed read-only intent. Replies are still constructed from authorized application records. The provider gets the question and intent labels only. Keep keys server-side and use synthetic data. Without a provider, the assistant labels its rules-based responses. The SchoolPulse demo API is available only when `DEMO_MODE=true`. The institutional parent event endpoint requires a dedicated `PARENT_INTEGRATION_TOKEN` and a matching `SCHOOL_AGENT_SCHOOL_ID`.
 
 ## Judge demo
 
