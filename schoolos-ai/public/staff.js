@@ -1,6 +1,7 @@
 import {mountOperations} from '/staff/operations.js';
 import {mountHub} from '/staff/hub.js';
 const embedded=location.pathname==='/staff/panel';
+const teacherEntry=new URLSearchParams(location.search).get('role')==='teacher';
 if(embedded)document.body.classList.add('embedded');
 
 const $=s=>document.querySelector(s);
@@ -27,23 +28,30 @@ function showHub(section='intake'){
  $('#app').innerHTML='<div id="hub" class="hub"></div>';
  closeHub=mountHub($('#hub'),notice,section);
 }
-async function showHome(){
+async function showHome(openTeacher=false){
  if(closeHub){closeHub();closeHub=null;}
  if(closeOps){closeOps();closeOps=null;}
  mounted=false;events?.close();events=null;document.body.classList.remove('room-open');
  $('#app').innerHTML='<p class="hub-loading">Loading your school workspace…</p>';
  try{
-  const [workspace,hub]=await Promise.all([api('workspace'),api('hub/workspace')]);
+  const workspace=await api('workspace');
   model=workspace;const principal=model.actor.role==='principal';
+  if(openTeacher&&teacherEntry&&model.actor.role==='teacher'){showOps();return;}
+  const hub=await api('hub/workspace');
   const imported=Object.values(hub.counts).reduce((total,item)=>total+(item?.count||0),0);
   const references=hub.references.reduce((total,item)=>total+item.count,0);
+  const practice=location.port==='4323';
+  const loopback=['127.0.0.1','localhost'].includes(location.hostname);
+  const practiceUrl=location.hostname==='localhost'?'http://127.0.0.1:4323/staff/':'http://localhost:4323/staff/';
+  const nudge=practice?'<p class="hub-note">Practice Workspace · synthetic records for training only.</p>':principal&&!imported?'<div class="home-communication home-operation"><div><h2>No approved school records yet</h2><p>'+(hub.files.length?'Review and approve the uploads in Intake to populate your school’s datasets.':'Upload an authorized roster, marks sheet, attendance register or timetable to populate your school’s datasets.')+'</p></div>'+button(hub.files.length?'Review uploads':'Upload school records','data-open-hub="intake"','primary')+'</div>':'';
+  const training=!practice&&loopback?'<div class="home-communication home-operation"><div><h2>Practice with sample data</h2><p>Opens a separate local workspace with synthetic records. Your school records stay separate.</p></div><a class="btn secondary" href="'+practiceUrl+'" target="_blank" rel="noopener">Open practice workspace</a></div>':'';
   const cards=[
    ['upload','Upload or enter school data','Import spreadsheets, documents, and scans, or enter a record manually.','Open upload & entry','intake'],
    ...(principal?[['source','Use data from an existing system','Connect an authorized school export and review records before importing them.','Connect a source','sources']]:[]),
    ['records',principal?'Use data already imported':'Review your previous uploads',principal?(imported?imported+' approved school records are available by dataset.':'No approved school records yet. You can review the datasets and see what is missing.'):(hub.files.length?hub.files.length+' files in your intake inbox.':'Your intake inbox is empty.'),principal?'View school datasets':'View my files',principal?'records':'intake'],
    ['reference','Browse public reference data',references?references+' published observations are available for reference. They do not populate your school’s records.':'No public reference data has been loaded yet.','View public data','reference']
   ];
-  $('#app').innerHTML='<main class="school-home"><header class="home-top"><span class="brand-mark">S</span><div><strong>SchoolOS AI</strong><small>'+safe(model.actor.schoolName)+'</small></div><button class="btn quiet home-signout" data-home-signout>Sign out</button></header><section class="home-body"><h1>How would you like to get started?</h1><p>Choose how to add school information or view the data already available.</p><div class="home-communication home-operation"><div><h2>'+(principal?'Principal operations':'Teacher workspace')+'</h2><p>'+(principal?'Review teacher leave, approve substitutions, and link accounts.':'Open assigned classes, attendance, assignments, leave, and timetable.')+'</p></div>'+button(principal?'Open principal operations':'Open teacher workspace','data-open-ops','primary')+'</div><div class="home-grid">'+cards.map(([icon,title,description,action,section])=>'<article class="home-card"><span class="home-icon" aria-hidden="true">'+({upload:'↑',source:'↔',records:'≡',reference:'◉'})[icon]+'</span><h2>'+safe(title)+'</h2><p>'+safe(description)+'</p>'+button(safe(action),'data-open-hub="'+section+'"','primary')+'</article>').join('')+'</div><div class="home-communication"><div><h2>Staff communication</h2><p>Open conversations, groups, and announcements.</p></div>'+button('Open staff communication','data-open-staff','secondary')+'</div></section></main>';
+  $('#app').innerHTML='<main class="school-home"><header class="home-top"><span class="brand-mark">S</span><div><strong>SchoolOS AI</strong><small>'+safe(model.actor.schoolName)+'</small></div><button class="btn quiet home-signout" data-home-signout>Sign out</button></header><section class="home-body"><h1>How would you like to get started?</h1><p>Choose how to add school information or view the data already available.</p>'+nudge+'<div class="home-communication home-operation"><div><h2>'+(principal?'Principal operations':'Teacher workspace')+'</h2><p>'+(principal?'Review teacher leave, approve substitutions, and link accounts.':'Open assigned classes, attendance, assignments, leave, and timetable.')+'</p></div>'+button(principal?'Open principal operations':'Open teacher workspace','data-open-ops','primary')+'</div><div class="home-grid">'+cards.map(([icon,title,description,action,section])=>'<article class="home-card"><span class="home-icon" aria-hidden="true">'+({upload:'↑',source:'↔',records:'≡',reference:'◉'})[icon]+'</span><h2>'+safe(title)+'</h2><p>'+safe(description)+'</p>'+button(safe(action),'data-open-hub="'+section+'"','primary')+'</article>').join('')+'</div>'+training+'<div class="home-communication"><div><h2>Staff communication</h2><p>Open conversations, groups, and announcements.</p></div>'+button('Open staff communication','data-open-staff','secondary')+'</div></section></main>';
  }catch(error){if(error.status===401){model=null;mode='login';loginScreen();}else $('#app').innerHTML='<p class="hub-loading" role="alert">'+safe(error.message)+'</p>'+button('Retry','data-workspace-home','secondary');}
 }
 const selected=()=>model?.conversations.find(c=>c.id===active);
@@ -58,19 +66,20 @@ if(location.search.includes('recover')&&recoveryCode)history.replaceState(null,'
 function loginScreen(){
  mounted=false;events?.close();events=null;
  const joining=mode==='join', initial=mode==='setup', recovering=mode==='recover';
- $('#app').innerHTML='<main class="gate"><section class="gate-brand"><div class="brand-mark">S</div><div><strong>SchoolOS AI</strong><small>Staff workspace</small></div><h1>Keep your school connected.</h1><p>Private conversations, staff groups and official announcements in one place.</p></section><section class="gate-form">'+(embedded?'':'<a class="back" href="/">School dashboard</a>')+'<h2>'+(recovering?'Reset principal password':initial?'Set up your school':joining?'Join your school':'Staff sign-in')+'</h2><p>'+(recovering?'Enter the one-time recovery code and choose a new password.':initial?'Create the principal account and set up your school departments.':joining?'Use your principal’s invitation or school joining code.':'Sign in with your individual teacher or principal account.')+'</p><form id="login-form">'+
+ const teacherLogin=teacherEntry&&mode==='login';
+ $('#app').innerHTML='<main class="gate"><section class="gate-brand"><div class="brand-mark">S</div><div><strong>ClassWeave</strong><small>'+ (teacherLogin?'Teacher workspace':'Staff workspace') +'</small></div><h1>'+(teacherLogin?'Ready for your school day?':'Keep your school connected.')+'</h1><p>'+(teacherLogin?'Find your classes, schedule, and teaching tasks in one place.':'Private conversations, staff groups and official announcements in one place.')+'</p></section><section class="gate-form">'+(embedded?'':'<a class="back" href="/">Back to welcome page</a>')+'<h2>'+(recovering?'Reset principal password':initial?'Set up your school':joining?'Join your school':teacherLogin?'Teacher sign-in':'Staff sign-in')+'</h2><p>'+(recovering?'Enter the one-time recovery code and choose a new password.':initial?'Create the principal account and set up your school departments.':joining?'Use your principal’s invitation or school joining code.':teacherLogin?'Use the school email registered by your principal.':'Sign in with your individual teacher or principal account.')+'</p><form id="login-form">'+
  (initial?input('key','Setup key','password','required')+input('school','School name','text','required maxlength="120"')+input('departments','Departments, separated by commas'):'')+
  (initial||joining?input('name','Full name','text','required maxlength="80"'):'')+input('email','School email','email','required autocomplete="username"'+(recovering?' value="'+safe(recoveryEmail)+'"':''))+input('password',recovering?'New password':'Password','password','required '+(initial||joining?'minlength="12" ':'')+'maxlength="128" autocomplete="'+(recovering||initial||joining?'new-password':'current-password')+'"')+
- (recovering?input('code','Recovery code','password','required autocomplete="off" value="'+safe(recoveryCode)+'"'): '')+(joining&&!invite?input('code','School joining code','text','required'):'')+'<div id="school-selection"></div><button class="btn primary">'+(recovering?'Reset password':initial?'Create workspace':joining?'Join school':'Sign in')+'</button></form><div class="gate-links">'+
- (mode==='login'?button('Reset principal password','data-mode="recover"','quiet'):'')+(mode!=='login'?button('Back to sign-in','data-mode="login"','quiet'):'')+(mode!=='join'?button('Join a school','data-mode="join"','quiet'):'')+(setup&&mode!=='setup'?button('Set up a school','data-mode="setup"','quiet'):'')+'</div></section></main>';
+ (recovering?input('code','Recovery code','password','required autocomplete="off" value="'+safe(recoveryCode)+'"'): '')+(joining&&!invite?input('code','School joining code','text','required'):'')+(teacherLogin?button('Show password','data-toggle-password aria-pressed="false"','quiet'):'')+'<p id="login-error" class="gate-error" role="alert" hidden></p><div id="school-selection"></div><button class="btn primary">'+(recovering?'Reset password':initial?'Create workspace':joining?'Join school':'Sign in')+'</button></form><div class="gate-links">'+
+ (mode==='login'&&!teacherLogin?button('Reset principal password','data-mode="recover"','quiet'):'')+(mode!=='login'?button('Back to sign-in','data-mode="login"','quiet'):'')+(mode!=='join'?button('Join a school','data-mode="join"','quiet'):'')+(setup&&mode!=='setup'?button('Set up a school','data-mode="setup"','quiet'):'')+'</div></section></main>';
 }
 async function start(){
  try{
  const response=await api('status');setup=response.setupAvailable;
  if(new URLSearchParams(location.search).has('recover')){mode='recover';loginScreen();}
  else if(invite){mode='join';loginScreen();}
- else if(response.authenticated)await showHome();
- else{mode=setup?'setup':'login';loginScreen();}
+ else if(response.authenticated)await showHome(true);
+ else{mode=setup&&!teacherEntry?'setup':'login';loginScreen();}
  }catch(error){$('#app').textContent=error.message;}
 }
 function shell(){
@@ -304,7 +313,7 @@ document.addEventListener('submit',async event=>{
     invite='';history.replaceState(null,'','/staff/');
     if(!result.active){mode='login';loginScreen();notice('Request recorded. Your principal must approve it before you sign in.');return;}
    }
-   await showHome();return;
+   await showHome(true);return;
   }
   if(node.id==='conversation-search'){
    query=String(data.q||'');before=null;hasMore=false;messages=[];$('#message-list').dataset.room='';await synchronize();return;
@@ -336,7 +345,11 @@ document.addEventListener('submit',async event=>{
    notice('Message forwarded.');
   }
   $('#dialog').close();schedule();
- }catch(error){fail(error);}finally{writeBusy=false;}
+ }catch(error){
+  const alert=node.querySelector('#login-error');
+  if(alert){alert.hidden=false;alert.textContent=error.status===401?'Check your school email and password and try again.':error.message;}
+  else fail(error);
+ }finally{writeBusy=false;}
 });
 document.addEventListener('click',async event=>{
  const control=event.target.closest('button');
@@ -345,8 +358,15 @@ document.addEventListener('click',async event=>{
  try{
   if('openHub'in d){showHub(d.openHub||'intake');return;}
   if('workspaceHome'in d||'hubHome'in d){await showHome();return;}
-  if('homeSignout'in d){await api('logout',{});model=null;clearRoom();mode='login';loginScreen();return;}
+  if('homeSignout'in d){await api('logout',{});closeOps?.();closeOps=null;model=null;clearRoom();mode='login';loginScreen();return;}
   if('openOps'in d){showOps();return;}
+  if('togglePassword'in d){
+   const password=control.form.elements.password;
+   password.type=password.type==='password'?'text':'password';
+   control.textContent=password.type==='password'?'Show password':'Hide password';
+   control.setAttribute('aria-pressed',String(password.type==='text'));
+   return;
+  }
   if(d.messageTeacher){const room=await api('direct',{member:d.messageTeacher});if(closeOps){closeOps();closeOps=null;}clearRoom();active=room.id;await connect();return;}
   if(d.opsLetter){showOps('leave',d.opsLetter);return;}
   if('openStaff'in d){if(closeOps){closeOps();closeOps=null;}await connect();return;}

@@ -24,6 +24,14 @@ Private HTTP is for trusted development networks. For real institutional records
 
 ## Versioned external agent API
 
+### Teacher workspace additions
+
+Teachers enter through **School Home → Open teacher workspace**. The eight primary sections group existing tools into contextual views. **My Classes** uses the approved timetable to show colleagues and their subjects. The class and individual student views read published assignment deadlines directly from the assignment recipients, so edits and cancellations are reflected without a duplicate calendar entry. Only teachers assigned to the class see its shared deadlines.
+
+**My Personal Space** stores owner-only tasks and notes. Teachers can edit items, mark them complete, archive them, and record optional task deadlines and effort estimates. The displayed workload covers open private tasks and distinguishes entered estimates from tasks with no estimate. Personal items are excluded from the external event stream.
+
+The external service can call `GET /agent/v1/academic-commitment?event=<event-id>` with its existing school-scoped bearer token and an `ASSIGNMENT_PUBLISHED` event ID. It receives the current assignment ID, class, section, subject, teacher identifier, due timestamp, status, update timestamp and recipient count. It receives no student identities, submissions, instructions, or private tasks. Read current status before acting on an older event. This is a read tool, with the same school scoping as the existing service API.
+
 Base: /agent/v1. All routes require Authorization: Bearer followed by the school-scoped service token. The operator sets SCHOOL_AGENT_SCHOOL_ID to the ID shown in **Principal Operations → Link accounts** and SCHOOL_AGENT_TOKEN to a high-entropy server-side secret of at least 24 characters. Restart to apply configuration. Keep the token in your service's secret store. A successful authenticated call records contact and status goes stale after two minutes of inactivity. Use a caller timeout (for example, ten seconds) and retry transient network failures with backoff. The service credential is separate from staff/student cookies.
 
 | Method and path | Request | Result and permissions |
@@ -69,6 +77,22 @@ Strategies are single, sequential, ranked, and simultaneous. A ranked wave sends
 The external agent cannot accept on behalf of teachers, select recipients outside the proposal, publish an override or circumvent principal approval. First acceptance is committed atomically for the school, date and period, and closes competing offers. Declines, expiry and exhaustion generate persisted outcomes. The principal can withdraw pending offers or reservations and require a revised proposal. Notification audiences are calculated from approved operations and the authoritative roster.
 
 ## Verification and remaining scope
+
+### Teacher student-support contract
+
+Use **My Students → View profile → Support History → Review performance**, or open the Assistant from that profile and enter “Review this student’s performance”. The teacher-session endpoint `POST /staff/api/ops/student-support` accepts `{action:"prepare",student}`, `{action:"approve",student,id,reviewDate,details}`, and `{action:"reject"|"reverse",student,id}`. Dates use the school’s local calendar. Approval checks current subject and class scope and compares marks, assignment and attendance evidence with the saved version. It creates and verifies one private follow-up task. Successful approval replay returns the existing plan. Reversal archives only the exact task version created by that approval. The original plan and execution history remain available.
+
+Approved imports, assignment grading or submission, and attendance changes trigger a check of pending evidence. A due follow-up enters the teacher’s Action inbox through the real-mode workflow runner. The model integration can propose follow-up details through the future adapter using this action contract. The current route requires the signed-in teacher’s session and is separate from the external bearer-token API. Other intervention actions, counselling escalation and comparative or item-level analysis require additional records and integration.
+
+### School-wide workflows in real staff mode
+
+Open **Principal Operations → Workflow Activity** to run an attendance review or stage coverage for approved leave. The real-mode runner also consumes the durable operations feed and schedules one attendance review per school-local date and an overdue coverage review at 15-minute intervals. Existing expiry processing remains authoritative. The schedule records the last occurrence queued and the next due occurrence. After downtime the runner queues the current occurrence, rather than replaying all missed scheduled dates.
+
+The trigger registry consumes `SUBSTITUTION_REQUIRED`, `REPLANNING_REQUIRED` for workflow-owned coverage, `ATTENDANCE_RECORDED`, and `ATTENDANCE_CORRECTED`. Published assignments and other events remain available in the external feed. They do not launch this deterministic runner. The runner cursor is independent of external acknowledgement. A trigger is deduplicated by school, workflow kind and trigger key. Run state and step summaries are durable. Plans and notices commit in the same transaction as their run update. A transaction interrupted before commit remains queued. Operational validation errors are recorded immediately, and unexpected failures get up to three attempts.
+
+Coverage ranks eligible candidates by fewest scheduled periods on that date, then by teacher identifier. It stages sequential offers for principal review. The existing acceptance and final approval routes remain authoritative. Replanning targets the unresolved period and excludes candidates who declined or expired. A period with no eligible replacement is escalated. The attendance review counts recorded, unexcused period absences over the latest seven school-local calendar dates, grouped by student, teacher, class and subject. The default threshold is two. Set `policies.attendanceReviewThreshold` in the school onboarding settings to an integer from 1 through 30. Evidence is limited to the period register and does not use imported daily attendance. Teachers see scoped reviews in **Action inbox** and can use the existing catch-up workflow. Corrections refresh or close reviews. No family outreach is performed by the runner.
+
+The external model can continue consuming the documented `GET /agent/v1/events` contract and submitting the structured coverage proposal documented above. The server validates the event, leave, period, recipients and candidate eligibility and requires the normal principal approvals. `GET /agent/v1/outcome` reports proposal, reservation and committed override. Avoid submitting a competing proposal for a period already in review. The attendance workflow is application-owned in this release. There is no external write contract for attendance reviews.
 
 The automated integration test exercises independent authenticated accounts, imported teacher linking, assignment and submission scope, original-letter controls, external API authentication and proposal validation, simultaneous acceptance, manual approval, sequential decline, expiry, affected-student updates and restart persistence. Staff communication's independent-client and reconnect tests still pass. Browser verification covered the principal and teacher entry points, navigation, disconnected agent state and Data Hub.
 

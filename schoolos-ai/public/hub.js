@@ -79,9 +79,15 @@ export function mountHub(root,notice,initial='intake'){
     '<div class="hub-fields">'+data.schemas[kind].fields.map(f=>field(nice(f),'v_'+f,data.schemas[kind].required.includes(f)?'required':'')).join('')+'</div>','Stage record for review'))+'</div>'+
    '<div id="hub-file-list">'+fileList()+'</div>'+review()+detail();
  }
+ function template(){
+  const headers={students:['Admission Number','Student Name','Grade','Section','Guardian Name','Enrollment Date'],teachers:['Teacher ID','Teacher Name','Department','Subject','Qualification'],attendance:['Admission Number','Date','Period','Attendance Status'],marks:['Admission Number','Subject','Examination','Marks','Maximum Marks'],timetable:['Teacher ID','Grade','Section','Subject','Day','Start Time','End Time','Room'],fees:['Invoice ID','Admission Number','Amount','Currency','Payment Date','Payment Status'],resources:['Asset ID','Asset Name','Category','Quantity','Location'],academics:['Lesson ID','Title','Subject','Kind','Date','Notes']};
+  const sample=headers[kind];if(!sample)return;
+  const url=URL.createObjectURL(new Blob([sample.join(',')+'\r\n'],{type:'text/csv;charset=utf-8'}));
+  const link=document.createElement('a');link.href=url;link.download=kind+'-blank-template.csv';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+ }
  function recordsView(){
   const fields=[...new Set(['identifier',...data.schemas[kind].fields])];
-  return sec('Operational records',form('record-select',select('Dataset','kind',options(names(),kind)),'Show records')+'<div class="hub-inline"><a href="'+base+'export?kind='+esc(kind)+'">Export CSV</a>'+btn('Enter record','data-hub-tab="intake"')+'</div>'+
+  return sec('Operational records',form('record-select',select('Dataset','kind',options(names(),kind)),'Show records')+'<div class="hub-inline"><a href="'+base+'export?kind='+esc(kind)+'">Export CSV</a>'+btn('Enter record','data-hub-tab="intake"')+btn('Download blank template','data-hub-action="template"')+'</div>'+
    (records.length?table([...fields,'Provenance','Actions'],records.map(row=>'<tr>'+fields.map(f=>'<td>'+esc(row[f])+'</td>').join('')+'<td><a href="'+original(row.source)+'">Source</a><small>'+esc(row.updated)+'</small></td><td>'+btn('Archive','data-hub-record="'+esc(row.identifier)+'"')+'</td></tr>').join('')):'<p>No approved '+esc(data.schemas[kind].name.toLowerCase())+' records found for this school.</p>')+
    '<div class="hub-inline">'+(offset?btn('Previous page','data-hub-action="previous"'):'')+(records.length===100?btn('Next page','data-hub-action="next"'):'')+'</div>');
  }
@@ -130,6 +136,7 @@ export function mountHub(root,notice,initial='intake'){
    if(d.hubFile){await api('file-action',{id:d.hubFile,action:d.action});selected.delete(d.hubFile);file=null;await refresh();}
    if(d.hubSource){await api('source-action',{id:d.hubSource,action:d.action});await refresh();}
    if(d.hubRecord&&confirm('Archive this official record?')){await api('record-archive',{kind,identifier:d.hubRecord});await getRecords();await refresh();}
+   if(d.hubAction==='template')template();
    if(d.hubAction==='preview'){result=await api('preview',{files:[...selected]});draw();root.querySelector('.hub-kpis')?.scrollIntoView({block:'nearest'});}
    if(d.hubAction==='reference'){const r=await api('reference-refresh',{});notice('Stored '+r.count+' validated public observations.');referenceRows=await api('reference');await refresh();}
    if(d.hubAction==='previous'||d.hubAction==='next'){offset+=d.hubAction==='next'?100:-100;await getRecords();draw();}
